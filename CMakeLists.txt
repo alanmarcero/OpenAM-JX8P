@@ -1,4 +1,4 @@
-# OpenJX8P: Hardware-Level Roland JX-8P Dual-CPU Synthesizer Emulator (VST3 / AU / LV2 / Standalone)
+# OpenAM-JX8P: Hardware-Level Roland JX-8P Dual-CPU Synthesizer Emulator (VST3 / AU / LV2 / Standalone)
 cmake_minimum_required(VERSION 3.22)
 
 if(APPLE)
@@ -62,10 +62,10 @@ if(OPENJX8P_BUILD_PLUGIN)
     endif()
 
     juce_add_plugin(OpenJX8P
-        PRODUCT_NAME "OpenJX8P"
+        PRODUCT_NAME "OpenAM-JX8P"
         COMPANY_NAME "Alan Marcero"
-        BUNDLE_ID "com.alanmarcero.openjx8p"
-        LV2URI "https://github.com/alanmarcero/OpenJX8P"
+        BUNDLE_ID "com.alanmarcero.openamjx8p"
+        LV2URI "https://github.com/alanmarcero/OpenAM-JX8P"
         PLUGIN_MANUFACTURER_CODE Amrc
         PLUGIN_CODE Jx8p
         FORMATS ${OPENJX8P_FORMATS}
