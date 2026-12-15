@@ -241,6 +241,8 @@ bool OpenJX8PProcessor::tryLoadDirectory(const juce::File& dir) {
 
 bool OpenJX8PProcessor::autoDiscoverAndLoadRoms() {
     juce::Array<juce::File> searchDirs;
+    searchDirs.add(juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("OpenAM-JX8P/ROMs"));
+    searchDirs.add(juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("OpenAM-JX8P"));
     searchDirs.add(juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("OpenJX8P/ROMs"));
     searchDirs.add(juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("OpenJX8P"));
     searchDirs.add(juce::File::getSpecialLocation(juce::File::userHomeDirectory).getChildFile("Downloads"));

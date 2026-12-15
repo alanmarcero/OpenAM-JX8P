@@ -390,7 +390,7 @@ void OpenJX8PEditor::drawChassisAndSections(juce::Graphics& g) {
 
     g.setColour(JX8PLook::silkMuted());
     g.setFont(juce::FontOptions(8.2f, juce::Font::bold));
-    g.drawText("PROGRAMMABLE POLYPHONIC SYNTHESIZER  |  OPENJX8P HARDWARE EMULATOR",
+    g.drawText("PROGRAMMABLE POLYPHONIC SYNTHESIZER  |  OPENAM-JX8P HARDWARE EMULATOR",
                24, 29, 390, 12, juce::Justification::centredLeft);
 
     // Dual-CPU Silicon Status Pill (Center of Header)
