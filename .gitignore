@@ -1,0 +1,31 @@
+# Build artifacts
+build/
+build-tests/
+out/
+*.obj
+*.o
+*.pdb
+*.ilk
+*.exp
+*.lib
+*.exe
+*.dll
+*.vst3
+*.component
+*.app
+
+# Never commit copyrighted Roland ROM binaries or SysEx dumps!
+*.bin
+*.rom
+*.ROM
+*.epm
+*.EPM
+*.zip
+*.syx
+*.SYX
+
+# IDE / OS
+.vs/
+.vscode/
+.DS_Store
+Thumbs.db
