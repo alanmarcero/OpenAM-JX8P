@@ -521,6 +521,20 @@ void OpenJX8PProcessor::setStateInformation(const void* data, int sizeInBytes) {
         juce::ValueTree root = juce::ValueTree::fromXml(*xml);
         if (!root.isValid()) return;
 
+        bool prevLock = false;
+        float prevMasterDb = 0.0f;
+        int prevLimiterMode = 0;
+        float prevCeilingDb = -0.3f;
+        {
+            std::lock_guard<std::mutex> lock(boardMutex_);
+            prevLock = extSettings_.rt.lockMasterSection;
+            prevMasterDb = extSettings_.rt.masterVolumeDb;
+            prevLimiterMode = extSettings_.rt.limiterMode;
+            prevCeilingDb = extSettings_.rt.limiterCeilingDb;
+        }
+        auto* masterVolParam = apvts.getParameter("master_volume");
+        const float prevMasterVolNorm = masterVolParam != nullptr ? masterVolParam->getValue() : 0.8f;
+
         if (isLegacyV1) {
             // Backward-compatible v1 blob: strip hwStateB64 before loading into APVTS
             juce::ValueTree cleanParams = root.createCopy();
@@ -530,6 +544,8 @@ void OpenJX8PProcessor::setStateInformation(const void* data, int sizeInBytes) {
             if (auto paramsTree = root.getChildWithName(apvts.state.getType()); paramsTree.isValid())
                 apvts.replaceState(paramsTree.createCopy());
         }
+        if (prevLock && masterVolParam != nullptr)
+            masterVolParam->setValueNotifyingHost(prevMasterVolNorm);
 
         const juce::String savedRom = root.getProperty("romPath").toString();
         if (savedRom.isNotEmpty() && savedRom != loadedRomPath_) {
@@ -576,6 +592,12 @@ void OpenJX8PProcessor::setStateInformation(const void* data, int sizeInBytes) {
                     if (auto extXml = extTree.createXml()) {
                         suite::ExtendedSettings restored;
                         restored.fromXml(extXml.get());
+                        if (prevLock) {
+                            restored.rt.lockMasterSection = true;
+                            restored.rt.masterVolumeDb = prevMasterDb;
+                            restored.rt.limiterMode = prevLimiterMode;
+                            restored.rt.limiterCeilingDb = prevCeilingDb;
+                        }
                         extSettings_ = restored;
                         rtSettings_.publish(extSettings_.rt);
                     }
@@ -1337,6 +1359,8 @@ juce::File OpenJX8PProcessor::renderPreviewWav() {
     auto dir = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("OpenAM-JX8P");
     dir.createDirectory();
     auto file = dir.getNonexistentChildFile("OpenAM-JX8P-preview", ".wav", false);
+    if (file.existsAsFile())
+        file.deleteFile();
     juce::WavAudioFormat wav;
     std::unique_ptr<juce::OutputStream> os(file.createOutputStream());
     if (!os) return {};

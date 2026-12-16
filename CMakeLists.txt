@@ -28,6 +28,7 @@ set(JX8P_HW_SOURCES
     src/hw/JX8PBoard.cpp
 )
 add_library(jx8p_core STATIC ${JX8P_HW_SOURCES})
+set_target_properties(jx8p_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(jx8p_core PUBLIC src)
 if(MSVC)
     target_compile_options(jx8p_core PRIVATE /O2 /fp:precise /W3)
