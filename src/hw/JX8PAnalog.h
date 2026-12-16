@@ -12,7 +12,7 @@ namespace jx8p {
  *   - 12-bit DAC + 5x CD4051 Sample-and-Hold analog multiplexers (36 hold capacitors)
  *   - 6x Dual-DCO analog waveshapers (Saw, Square, Narrow Pulse, Noise, Sync 1/2, XMOD)
  *   - 6x 4-step RC High-Pass Filter + Roland IR3R05 24 dB/oct ZDF OTA Low-Pass Filter + VCA
- *   - Roland MN3009/MN3011 Stereo BBD Analog Chorus (Off / I / II)
+ *   - Roland MN3009 + MN3101 Stereo BBD Analog Chorus (Off / I / II)
  */
 class JX8PAnalog {
 public:
@@ -133,13 +133,22 @@ private:
     // 6 analog voices
     VoiceState voices_[6]{};
 
-    // Roland Stereo BBD Chorus state
-    static constexpr int kChorusBufSize = 2048;
+    // Roland MN3009 + MN3101 Stereo BBD Chorus state (4096 samples covers up to 384 kHz)
+    static constexpr int kChorusBufSize = 4096;
     float chorusBuf_[kChorusBufSize]{};
     int   chorusWritePos_ = 0;
     double chorusLfoPhase_ = 0.0;
     float chorusWetSm_ = 0.0f;
     float chorusLpL_ = 0.0f, chorusLpR_ = 0.0f;
+
+    // Precomputed sample-rate filter coefficients (zero per-sample std::exp)
+    float shAlpha_ = 0.025f;
+    float chorusWetAlpha_ = 0.0014f;
+    float bbdAlpha_ = 0.75f;
+    float dcR_ = 0.9987f;
+    float hpfAlpha_[4]{ 0.0f, 0.990f, 0.971f, 0.914f };
+
+    void updateCoefficients() noexcept;
 
     // Output DC blocker
     float dcInL_ = 0.0f, dcOutL_ = 0.0f;

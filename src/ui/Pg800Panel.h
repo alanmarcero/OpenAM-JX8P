@@ -1,64 +1,87 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #pragma once
-#include <juce_audio_utils/juce_audio_utils.h>
+#include "JX8PParams.h"
 #include "PluginProcessor.h"
+#include "ui/JX8PControl.h"
+#include "ui/JX8PLook.h"
+#include <juce_gui_basics/juce_gui_basics.h>
+#include <array>
+#include <functional>
+#include <memory>
 #include <vector>
 
-/**
- * Redesigned Roland PG-800 Hardware Programmer Deck.
- * Grouped into 8 authentic color-coded Roland modules (DCO-1, DCO-2, MIXER, VCF,
- * VCA/CHORUS, LFO, ENV-1, ENV-2) communicating over CPU A's bit-banged PG-800 serial pins.
- */
+namespace jx8p_ui {
+
+// Collapsible authentic May 1985 Roland PG-800 Programmer Deck (all 46 hardware controls
+// across 9 white-bordered pewter modules) + right-side Live Silicon Telemetry Bay.
 class Pg800Panel : public juce::Component {
 public:
-    explicit Pg800Panel(OpenJX8PProcessor& proc);
+    Pg800Panel(OpenJX8PProcessor& proc, const JX8PLook& look);
+    ~Pg800Panel() override;
+
+    std::function<void(const juce::String& paramId, juce::Component& anchor, const juce::MouseEvent& e)> onParamContextMenu;
+    std::function<void(const juce::String& paramId, const juce::String& label, const juce::String& valueText, bool entered)> onParamHover;
 
     void syncFromSnapshot(const JX8PUiSnapshot& snap);
     void setScrollWheelEnabled(bool enabled);
-    std::function<void(const juce::String&, const juce::String&, int, bool, bool, const juce::String&)> onHoverInfo;
+    void cancelAllGestures();
+    void setHoverReadout(const juce::String& text);
+
+    // Exposes all parametric controls for geometry non-overlap & every-slot MouseEvent verification.
+    const std::vector<JX8PControl*>& allParamControls() const noexcept { return allControls_; }
+    juce::Rectangle<int> manualButtonBounds() const noexcept { return manualBtn_.getBounds(); }
+    juce::Rectangle<int> writeButtonBounds() const noexcept { return writeBtn_.getBounds(); }
+
     void paint(juce::Graphics& g) override;
     void resized() override;
 
 private:
-    struct ControlDef {
-        uint8_t paramId;
-        int groupIdx; // 0..7
-        const char* label;
-        bool isDiscrete4;
-        const char* optLabels[4];
+    struct ModuleBox {
+        const char* title;
+        juce::Rectangle<float> rect;
     };
 
-    struct GroupInfo {
-        const char* title;
-        uint32_t accentArgb;
-        int row; // 0 = top, 1 = bottom
-        juce::Rectangle<int> bounds;
-    };
+    void wireControl(JX8PControl* ctrl, int specIdx);
+    void wireLevel2Control(JX8PControl* ctrl);
+    void paintTelemetryBay(juce::Graphics& g, juce::Rectangle<float> area) const;
+    void paintModuleBox(juce::Graphics& g, const ModuleBox& box) const;
 
     OpenJX8PProcessor& proc_;
-    bool updatingFromSnap_ = false;
-    std::vector<GroupInfo> groups_;
+    const JX8PLook& look_;
 
-    struct Item {
-        ControlDef def;
-        std::unique_ptr<juce::Slider> slider;
-        std::unique_ptr<juce::Label>  nameLabel;
-        std::unique_ptr<juce::Label>  valLabel;
-    };
-    std::vector<Item> items_;
+    juce::OwnedArray<JX8PControl> ownedControls_;
+    std::array<JX8PControl*, jx8p::kToneParamCount> toneControls_{};
+    JX8PControl* bendLfoCtrl_ = nullptr;
+    JX8PControl* uniDetuneCtrl_ = nullptr;
+    JX8PControl* masterTuneCtrl_ = nullptr;
+    std::vector<JX8PControl*> allControls_;
 
-    struct SliderInteractListener final : public juce::MouseListener {
-        Pg800Panel& owner;
-        explicit SliderInteractListener(Pg800Panel& o) : owner(o) {}
-        void mouseEnter(const juce::MouseEvent& e) override { owner.notifyHover(e.eventComponent, true); }
-        void mouseExit(const juce::MouseEvent& e) override  { owner.notifyHover(e.eventComponent, false); }
+    // Authentic PG-800 FUNCTION pushbuttons (ignoring right-click/Alt-click)
+    class SafeHardwareButton final : public juce::TextButton {
+    public:
+        explicit SafeHardwareButton(const juce::String& text) : juce::TextButton(text) {}
         void mouseDown(const juce::MouseEvent& e) override {
-            if (e.mods.isPopupMenu() || e.mods.isAltDown()) owner.openContextMenu(e.eventComponent);
+            if (isMenuTrigger(e)) return;
+            juce::TextButton::mouseDown(e);
         }
-    } sliderListener_{ *this };
+    };
 
-    void notifyHover(juce::Component* comp, bool entered);
-    void openContextMenu(juce::Component* comp);
-    void buildControls();
-    static juce::String formatParamValue(const ControlDef& def, int val);
+    SafeHardwareButton manualBtn_{ "MANUAL" };
+    SafeHardwareButton writeBtn_{ "WRITE" };
+    SafeHardwareButton auditionBtn_{ "AUDITION" };
+    SafeHardwareButton cartToggleBtn_{ "M-16C IN" };
+    SafeHardwareButton protectBtn_{ "PROTECT" };
+
+    std::array<ModuleBox, 9> moduleBoxes_{};
+    juce::Rectangle<float> dcoSubDivider_;
+    juce::Rectangle<float> dcoSharedBracket_;
+    juce::Rectangle<float> pgBrandRect_;
+    juce::Rectangle<float> telemetryRect_;
+
+    JX8PUiSnapshot lastSnap_{};
+    juce::String hoverReadout_{ "Hover any PG-800 control | Right-click / Alt-click: Lock, CC, Value" };
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(Pg800Panel)
 };
+
+} // namespace jx8p_ui

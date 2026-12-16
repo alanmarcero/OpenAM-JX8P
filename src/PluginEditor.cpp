@@ -2,1183 +2,1293 @@
 #include "PluginEditor.h"
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
-// ============================================================================
-// TonePadButton: Sculpted Roland JX-8P Membrane Touch-Pad (1..32)
-// ============================================================================
-TonePadButton::TonePadButton(int number1to32, bool bottomRow)
-    : number_(number1to32), bottomRow_(bottomRow)
-{
-    setMouseCursor(juce::MouseCursor::PointingHandCursor);
+namespace {
+
+// 25-key 1:1 QWERTY piano map (Z..M = C3..B3, Q..I = C4..C5; intentionally no ',').
+struct QwertyKeyBinding {
+    int keyCode;
+    int midiNote;
+};
+
+constexpr std::array<QwertyKeyBinding, 25> kQwertyMap = {{
+    { 'Z', 48 }, { 'S', 49 }, { 'X', 50 }, { 'D', 51 }, { 'C', 52 },
+    { 'V', 53 }, { 'G', 54 }, { 'B', 55 }, { 'H', 56 }, { 'N', 57 },
+    { 'J', 58 }, { 'M', 59 },
+    { 'Q', 60 }, { '2', 61 }, { 'W', 62 }, { '3', 63 }, { 'E', 64 },
+    { 'R', 65 }, { '5', 66 }, { 'T', 67 }, { '6', 68 }, { 'Y', 69 },
+    { '7', 70 }, { 'U', 71 }, { 'I', 72 }
+}};
+
+bool isTextEditorFocused() {
+    auto* focused = juce::Component::getCurrentlyFocusedComponent();
+    return dynamic_cast<juce::TextEditor*>(focused) != nullptr;
 }
 
-void TonePadButton::setDisplayData(const juce::String& subLabel, bool active, bool editMode) {
-    if (subLabel_ != subLabel || active_ != active || editMode_ != editMode) {
-        subLabel_ = subLabel;
-        active_   = active;
-        editMode_ = editMode;
-        repaint();
+} // namespace
+
+DroppedFilePlan classifyDroppedFiles(const juce::StringArray& paths) {
+    DroppedFilePlan plan;
+    for (const auto& p : paths) {
+        const juce::File f(p);
+        const auto name = f.getFileName();
+        if (name.startsWith(".") || name.equalsIgnoreCase(".DS_Store")) {
+            ++plan.ignoredCount;
+            continue;
+        }
+        const auto ext = f.getFileExtension().toLowerCase();
+        if (ext == ".rom" || ext == ".bin" || ext == ".eprom" || ext == ".zip") {
+            plan.romFiles.push_back(f);
+            continue;
+        }
+        if (ext == ".syx" || ext == ".mid" || ext == ".jx8ppatch") {
+            plan.patchFiles.push_back(f);
+            continue;
+        }
+        ++plan.ignoredCount;
     }
+    return plan;
 }
 
-void TonePadButton::mouseDown(const juce::MouseEvent&) {
-    down_ = true;
-    if (onPressChanged) onPressChanged(true);
-    repaint();
-}
-
-void TonePadButton::mouseUp(const juce::MouseEvent&) {
-    if (down_) {
-        down_ = false;
-        if (onPressChanged) onPressChanged(false);
-        repaint();
-    }
-}
-
-void TonePadButton::paint(juce::Graphics& g) {
-    auto r = getLocalBounds().toFloat().reduced(0.6f);
-
-    // Subtle membrane well shadow
-    g.setColour(juce::Colours::black.withAlpha(0.45f));
-    g.fillRoundedRectangle(r.translated(0.0f, 1.0f), 3.0f);
-
-    // Graphite membrane surface
-    juce::Colour topCol = active_ ? juce::Colour(0xff303642) : juce::Colour(0xff232730);
-    juce::Colour botCol = active_ ? juce::Colour(0xff1e222b) : juce::Colour(0xff181b21);
-    if (down_) { topCol = topCol.darker(0.20f); botCol = botCol.darker(0.10f); }
-    else if (hovered_) { topCol = topCol.brighter(0.12f); botCol = botCol.brighter(0.08f); }
-
-    juce::ColourGradient grad(topCol, r.getTopLeft(), botCol, r.getBottomLeft(), false);
-    g.setGradientFill(grad);
-    g.fillRoundedRectangle(r, 3.0f);
-
-    // Iconic Roland JX-8P thin color-coded accent bar along top edge of pad
-    auto accentCol = editMode_
-        ? JX8PLook::rolandAmber()
-        : (active_ ? JX8PLook::rolandOrange()
-                   : (bottomRow_ ? juce::Colour(0xffc96d3b).withAlpha(0.50f)
-                                 : juce::Colour(0xff429c92).withAlpha(0.50f)));
-
-    auto barRect = juce::Rectangle<float>(r.getX() + 3.0f, r.getY() + 2.2f, r.getWidth() - 6.0f, active_ ? 3.2f : 2.0f);
-    if (active_) {
-        g.setColour(JX8PLook::rolandOrange().withAlpha(0.35f));
-        g.fillRoundedRectangle(barRect.expanded(1.5f, 1.5f), 2.0f);
-    }
-    g.setColour(accentCol);
-    g.fillRoundedRectangle(barRect, 1.0f);
-
-    // Pad number
-    auto numArea = juce::Rectangle<float>(r.getX() + 2.0f, r.getY() + 6.5f, r.getWidth() - 4.0f, 14.0f);
-    g.setColour(active_ ? juce::Colours::white : JX8PLook::silkIvory());
-    g.setFont(juce::FontOptions(12.0f, juce::Font::bold));
-    g.drawText(juce::String(number_), numArea, juce::Justification::centred);
-
-    // Silkscreened Tone Name (or Edit Digit / Group hint)
-    if (subLabel_.isNotEmpty()) {
-        auto subArea = juce::Rectangle<float>(r.getX() + 2.0f, r.getBottom() - 14.0f, r.getWidth() - 4.0f, 12.0f);
-        g.setColour(active_ ? JX8PLook::vfdCyan() : JX8PLook::silkMuted().brighter(0.15f));
-        g.setFont(juce::FontOptions(7.6f, juce::Font::bold));
-        g.drawFittedText(subLabel_, subArea.toNearestInt(), juce::Justification::centred, 1, 0.72f);
-    }
-
-    // Crisp rim
-    g.setColour(active_ ? JX8PLook::rolandOrange().withAlpha(0.85f)
-                        : juce::Colour(0xff3c4350).withAlpha(0.75f));
-    g.drawRoundedRectangle(r, 3.0f, active_ ? 1.2f : 0.85f);
-}
-
-// ============================================================================
-// Jx8pFaceplate: Hardware-Accurate Roland JX-8P Front Panel
-// ============================================================================
-Jx8pFaceplate::Jx8pFaceplate(OpenJX8PProcessor& proc)
-    : proc_(proc), pg800_(proc)
-{
+OpenJX8PEditor::OpenJX8PEditor(OpenJX8PProcessor& processor)
+    : AudioProcessorEditor(&processor), proc_(processor) {
     setLookAndFeel(&look_);
-    addAndMakeVisible(vfd_);
-    addAndMakeVisible(bender_);
-    addAndMakeVisible(bendRange_);
-    addAndMakeVisible(keyboard_);
-    addChildComponent(pg800_);
-    pg800_.onHoverInfo = [this](const juce::String& n, const juce::String& v, int cc, bool lck, bool lrn, const juce::String& d) {
-        if (onHoverInfo) onHoverInfo(n, v, cc, lck, lrn, d);
+    setWantsKeyboardFocus(true);
+    setTitle("OpenAM-JX8P Synthesizer");
+
+    addAndMakeVisible(stage_);
+    stage_.setLookAndFeel(&look_);
+
+    // ---- 1) Unified 34 px Top Studio Utility Bar ----
+    auto wireTopBtn = [this](SafeTopButton& b, juce::Colour bg, juce::Colour ink, const juce::String& tip) {
+        b.setColour(juce::TextButton::buttonColourId, bg);
+        b.setColour(juce::TextButton::textColourOffId, ink);
+        b.setColour(juce::TextButton::textColourOnId, jx8p_ui::Palette::kVfdCore);
+        b.setTooltip(tip);
+        b.setWantsKeyboardFocus(false);
+        stage_.addAndMakeVisible(b);
     };
 
-    // Assign tactile Roland styles to every button
-    btnLoadRom_.getProperties().set("jxStyle", "util");
-    btnCart_.getProperties().set("jxStyle", "util");
-    btnProtect_.getProperties().set("jxStyle", "util");
-    btnVersion_.getProperties().set("jxStyle", "util");
-    btnPanic_.getProperties().set("jxStyle", "util");
-    btnAudition_.getProperties().set("jxStyle", "audition");
-    btnPg800_.getProperties().set("jxStyle", "pg800");
+    bankBox_.setTooltip("Select Preset Bank (632 pre-bundled open-web 1985 JX-8P presets + User)");
+    bankBox_.setWantsKeyboardFocus(false);
+    bankBox_.onChange = [this]() {
+        const int idx = bankBox_.getSelectedId() - 1;
+        const auto& banks = proc_.patchManager().banks();
+        if (idx >= 0 && size_t(idx) < banks.size()) {
+            proc_.selectBankAndSlot(banks[size_t(idx)].id, 0);
+            refreshFromProcessorNow();
+        }
+    };
+    stage_.addAndMakeVisible(bankBox_);
 
-    for (auto* b : { &btnPoly_, &btnUnison_, &btnSolo_, &btnAtVib_, &btnAtBrill_, &btnAtVol_ })
-        b->getProperties().set("jxStyle", "led");
-
-    for (auto* b : { &btnBankCart_, &btnBankInt_, &btnBankPreset_, &btnPortaOn_, &btnHold_ })
-        b->getProperties().set("jxStyle", "ledAmber");
-
-    btnWrite_.getProperties().set("jxStyle", "write");
-    btnEdit_.getProperties().set("jxStyle", "edit");
-
-    btnLoad_.getProperties().set("jxStyle", "mode");
-    btnLoad_.getProperties().set("stripeHex", "ff34b3a0");
-    btnSave_.getProperties().set("jxStyle", "mode");
-    btnSave_.getProperties().set("stripeHex", "ff34b3a0");
-    btnTune_.getProperties().set("jxStyle", "mode");
-    btnTune_.getProperties().set("stripeHex", "ffd4873b");
-    btnMidi_.getProperties().set("jxStyle", "mode");
-    btnMidi_.getProperties().set("stripeHex", "ff4fa8e8");
-    btnName_.getProperties().set("jxStyle", "mode");
-    btnName_.getProperties().set("stripeHex", "ffd4873b");
-    btnChainEnter_.getProperties().set("jxStyle", "mode");
-    btnChainEnter_.getProperties().set("stripeHex", "ff34b3a0");
-    btnChainDown_.getProperties().set("jxStyle", "mode");
-    btnChainDown_.getProperties().set("stripeHex", "ff34b3a0");
-    btnChainUp_.getProperties().set("jxStyle", "mode");
-    btnChainUp_.getProperties().set("stripeHex", "ff34b3a0");
-
-    for (auto* b : { &btnLoadRom_, &btnPg800_, &btnAudition_, &btnPanic_, &btnVersion_, &btnCart_, &btnProtect_,
-                     &btnPoly_, &btnUnison_, &btnSolo_, &btnBankCart_, &btnBankInt_, &btnBankPreset_,
-                     &btnAtVib_, &btnAtBrill_, &btnAtVol_, &btnChainEnter_, &btnChainDown_, &btnChainUp_,
-                     &btnWrite_, &btnLoad_, &btnSave_, &btnTune_, &btnMidi_, &btnName_, &btnEdit_,
-                     &btnPortaOn_, &btnHold_ }) {
-        addAndMakeVisible(*b);
-    }
-
-    for (int i = 0; i < 32; ++i) {
-        tonePads_[size_t(i)] = std::make_unique<TonePadButton>(i + 1, i >= 16);
-        addAndMakeVisible(*tonePads_[size_t(i)]);
-    }
-
-    sldVolume_.setRange(0.0, 1.5, 0.01);
-    sldVolume_.setDoubleClickReturnValue(true, 1.0);
-    sldVolume_.setTooltip("Master Output Volume (Double-click reset, right-click Lock/CC)");
-    sldVolume_.addMouseListener(&faderListener_, false);
-    volAttach_ = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(
-        proc_.apvts, "master_volume", sldVolume_);
-    addAndMakeVisible(sldVolume_);
-
-    sldPortaTime_.setRange(0.0, 1.0, 0.004);
-    sldPortaTime_.setDoubleClickReturnValue(true, 0.0);
-    sldPortaTime_.setTooltip("Portamento Time (Double-click reset, right-click Lock/CC)");
-    sldPortaTime_.addMouseListener(&faderListener_, false);
-    sldPortaTime_.onDragStart = [this]() { proc_.uiBeginParamGesture("porta_time"); };
-    sldPortaTime_.onDragEnd   = [this]() { proc_.uiEndParamGesture("porta_time"); };
-    sldPortaTime_.onValueChange = [this]() { proc_.setPortamentoTime(float(sldPortaTime_.getValue())); };
-    addAndMakeVisible(sldPortaTime_);
-
-    sldAftertouch_.setRange(0.0, 1.0, 0.005);
-    sldAftertouch_.setDoubleClickReturnValue(true, 0.0);
-    sldAftertouch_.setTooltip("Aftertouch Pressure (Double-click reset, right-click Lock/CC)");
-    sldAftertouch_.addMouseListener(&faderListener_, false);
-    sldAftertouch_.onDragStart = [this]() { proc_.uiBeginParamGesture("aftertouch"); };
-    sldAftertouch_.onDragEnd   = [this]() { proc_.uiEndParamGesture("aftertouch"); };
-    sldAftertouch_.onValueChange = [this]() { proc_.setAftertouch(float(sldAftertouch_.getValue())); };
-    addAndMakeVisible(sldAftertouch_);
-
-    sldEdit_.setRange(0.0, 1.0, 0.004);
-    sldEdit_.setValue(0.5, juce::dontSendNotification);
-    sldEdit_.setDoubleClickReturnValue(true, 0.5);
-    sldEdit_.setTooltip("Parameter Edit Slider (Double-click reset, right-click Lock/CC)");
-    sldEdit_.addMouseListener(&faderListener_, false);
-    sldEdit_.getProperties().set("accentHex", "ff4efac9");
-    sldEdit_.onDragStart = [this]() { proc_.uiBeginParamGesture("edit_slider"); };
-    sldEdit_.onDragEnd   = [this]() { proc_.uiEndParamGesture("edit_slider"); };
-    sldEdit_.onValueChange = [this]() { proc_.setEditSlider(float(sldEdit_.getValue())); };
-    addAndMakeVisible(sldEdit_);
-
-    bender_.onBendChanged = [this](float b) { proc_.setPitchBend(b); };
-    bender_.onModChanged  = [this](bool m)  { proc_.setModTrigger(m); };
-    bendRange_.onIndexChanged = [this](int idx) { proc_.setBendRangeIndex(idx); };
-
-    keyboard_.onKeyEvent = [this](int note, int vel) {
-        proc_.sendLocalKey(note, vel);
+    wireTopBtn(prevPatchBtn_, jx8p_ui::Palette::kTopBarSurface, jx8p_ui::Palette::kTopBarInk, "Previous Patch");
+    prevPatchBtn_.chevron = SafeTopButton::Chevron::Left;
+    prevPatchBtn_.setRepeatSpeed(350, 95);
+    prevPatchBtn_.onClick = [this]() { proc_.stepPatch(-1); refreshFromProcessorNow(); };
+    prevPatchBtn_.onWheel = [this](const juce::MouseWheelDetails& w) {
+        proc_.stepPatch(w.deltaY > 0.0f ? -1 : 1);
+        refreshFromProcessorNow();
     };
 
-    wireButtons();
-    syncFromProcessor();
-}
+    wireTopBtn(patchBannerBtn_, juce::Colour(0xff142620), jx8p_ui::Palette::kVfdCore,
+               "Open Patch & Bank Browser (scroll wheel steps patches)");
+    patchBannerBtn_.onClick = [this]() { toggleBrowserOverlay(!isBrowserOverlayOpen()); };
+    patchBannerBtn_.onWheel = [this](const juce::MouseWheelDetails& w) {
+        proc_.stepPatch(w.deltaY > 0.0f ? -1 : 1);
+        refreshFromProcessorNow();
+    };
 
-Jx8pFaceplate::~Jx8pFaceplate() {
-    setLookAndFeel(nullptr);
-}
+    wireTopBtn(nextPatchBtn_, jx8p_ui::Palette::kTopBarSurface, jx8p_ui::Palette::kTopBarInk, "Next Patch");
+    nextPatchBtn_.chevron = SafeTopButton::Chevron::Right;
+    nextPatchBtn_.setRepeatSpeed(350, 95);
+    nextPatchBtn_.onClick = [this]() { proc_.stepPatch(+1); refreshFromProcessorNow(); };
+    nextPatchBtn_.onWheel = [this](const juce::MouseWheelDetails& w) {
+        proc_.stepPatch(w.deltaY > 0.0f ? -1 : 1);
+        refreshFromProcessorNow();
+    };
 
-void Jx8pFaceplate::setScrollWheelEnabled(bool enabled) {
-    sldVolume_.setScrollWheelEnabled(enabled);
-    sldPortaTime_.setScrollWheelEnabled(enabled);
-    sldAftertouch_.setScrollWheelEnabled(enabled);
-    sldEdit_.setScrollWheelEnabled(enabled);
-    pg800_.setScrollWheelEnabled(enabled);
-}
+    wireTopBtn(loadRomBtn_, jx8p_ui::Palette::kTopBarSurface, jx8p_ui::Palette::kTopBarInk,
+               "Load your own Roland JX-8P v2.1 EPROMs (jx8p21a.rom + jx8-21b.rom or .zip)");
+    loadRomBtn_.onClick = [this]() { openRomChooser(); };
 
-void Jx8pFaceplate::notifyFaderHover(juce::Component* comp, bool entered) {
-    if (!onHoverInfo) return;
-    if (!entered) { onHoverInfo({}, {}, -1, false, false, {}); return; }
-    const char* id = nullptr;
-    const char* name = nullptr;
-    double val = 0.0;
-    if (comp == &sldVolume_)          { id = "master_volume"; name = "Master Volume"; val = sldVolume_.getValue(); }
-    else if (comp == &sldPortaTime_)  { id = "porta_time";    name = "Portamento Time"; val = sldPortaTime_.getValue(); }
-    else if (comp == &sldAftertouch_) { id = "aftertouch";    name = "Aftertouch"; val = sldAftertouch_.getValue(); }
-    else if (comp == &sldEdit_)       { id = "edit_slider";   name = "Edit Slider"; val = sldEdit_.getValue(); }
-    if (!id) return;
-    onHoverInfo(name, juce::String(juce::roundToInt(val * 100.0)) + "%",
-                proc_.midiCc().assignment(id), proc_.midiCc().isLocked(id), proc_.midiCc().isLearning(id),
-                "Double-click to reset, Shift fine, right-click or Alt-click for Lock / CC");
-}
+    wireTopBtn(importSyxBtn_, jx8p_ui::Palette::kTopBarSurface, jx8p_ui::Palette::kTopBarInk,
+               "Import Roland JX-8P .syx or .mid SysEx tones");
+    importSyxBtn_.onClick = [this]() { openSysexImportChooser(); };
 
-void Jx8pFaceplate::openFaderMenu(juce::Component* comp) {
-    if (comp == &sldVolume_) proc_.midiCc().showMenu("master_volume", sldVolume_);
-    else if (comp == &sldPortaTime_) proc_.midiCc().showMenu("porta_time", sldPortaTime_);
-    else if (comp == &sldAftertouch_) proc_.midiCc().showMenu("aftertouch", sldAftertouch_);
-    else if (comp == &sldEdit_) proc_.midiCc().showMenu("edit_slider", sldEdit_);
-}
+    wireTopBtn(saveSyxBtn_, jx8p_ui::Palette::kTopBarSurface, jx8p_ui::Palette::kTopBarInk,
+               "Export current Tone (.syx) or 32-Patch Bank");
+    saveSyxBtn_.onClick = [this]() { openSysexExportChooser(); };
 
-void Jx8pFaceplate::wireButtons() {
-    using B = jx8p::JX8PBoard::Button;
+    wireTopBtn(abABtn_, jx8p_ui::Palette::kTopBarSurface, jx8p_ui::Palette::kTopBarInk, "Compare Slot A");
+    abABtn_.onClick = [this]() { proc_.selectAbSlot(0); refreshFromProcessorNow(); };
+    wireTopBtn(abBBtn_, jx8p_ui::Palette::kTopBarSurface, jx8p_ui::Palette::kTopBarInk, "Compare Slot B");
+    abBBtn_.onClick = [this]() { proc_.selectAbSlot(1); refreshFromProcessorNow(); };
+    wireTopBtn(abCopyBtn_, jx8p_ui::Palette::kTopBarSurface, jx8p_ui::Palette::kTopBarInk, "Copy Active A/B Slot");
+    abCopyBtn_.onClick = [this]() { proc_.copyActiveAbSlot(); };
 
-    auto bindMomentary = [this](juce::TextButton& btn, B hwBtn) {
-        btn.onStateChange = [this, &btn, hwBtn]() {
-            proc_.pressButton(hwBtn, btn.isDown());
+    wireTopBtn(undoBtn_, jx8p_ui::Palette::kTopBarSurface, jx8p_ui::Palette::kTopBarInk, "Undo (Cmd/Ctrl+Z)");
+    undoBtn_.onClick = [this]() { proc_.performUndo(); refreshFromProcessorNow(); };
+    wireTopBtn(redoBtn_, jx8p_ui::Palette::kTopBarSurface, jx8p_ui::Palette::kTopBarInk, "Redo (Cmd/Ctrl+Shift+Z)");
+    redoBtn_.onClick = [this]() { proc_.performRedo(); refreshFromProcessorNow(); };
+
+    wireTopBtn(pg800ToggleBtn_, jx8p_ui::Palette::kTopBarSurface, jx8p_ui::Palette::kTopBarInk,
+               "Expand / Collapse Authentic May 1985 Roland PG-800 Programmer Deck");
+    pg800ToggleBtn_.setClickingTogglesState(false);
+    pg800ToggleBtn_.onClick = [this]() { setPg800Expanded(!pg800Expanded_); };
+
+    wireTopBtn(settingsBtn_, jx8p_ui::Palette::kTopBarSurface, jx8p_ui::Palette::kTopBarInk,
+               "Extended Settings (Audio, MIDI, Wheels vs Classic Bender, ROM Manager)");
+    settingsBtn_.onClick = [this]() { toggleSettingsOverlay(!isSettingsOverlayOpen()); };
+
+    wireTopBtn(panicBtn_, juce::Colour(0xff9a241e), jx8p_ui::Palette::kSilverInk,
+               "MIDI Panic: All Notes Off (Esc)");
+    panicBtn_.onClick = [this]() {
+        releaseAllPerformanceInputs();
+        proc_.allNotesOff();
+    };
+
+    // ---- 2) Center Flush Glossy Black NEC FIP16A5 VFD ----
+    stage_.addAndMakeVisible(vfd_);
+
+    // ---- 3) Left-Cheek Hardware Sliders & Switches (VOLUME, AFTER TOUCH, EDIT, BEND RANGE, PORTAMENTO, ON/OFF) ----
+    auto makeCheekCtrl = [&](const char* paramId, const char* label, jx8p_ui::JX8PControl::Style style,
+                             float defNorm, int steps = 0, std::array<const char*, 4> stepLabels = {}) {
+        auto* c = new jx8p_ui::JX8PControl(look_, paramId, label, style, defNorm, steps, stepLabels);
+        c->setShowBottomLabel(false);
+        c->onBeginGesture = [this](const juce::String& id) { proc_.uiBeginParamGesture(id); };
+        c->onEndGesture = [this](const juce::String& id) { proc_.uiEndParamGesture(id); };
+        c->onContextMenu = [this](const juce::String& id, juce::Component& anchor, const juce::MouseEvent&) {
+            showParamMenu(id, anchor);
         };
+        ownedCheekControls_.add(c);
+        cheekControls_.push_back(c);
+        stage_.addAndMakeVisible(c);
+        return c;
     };
 
-    for (int i = 0; i < 32; ++i) {
-        B hwBtn = static_cast<B>(i);
-        tonePads_[size_t(i)]->onPressChanged = [this, hwBtn](bool down) {
-            proc_.pressButton(hwBtn, down);
-        };
-    }
-
-    bindMomentary(btnPoly_,       B::Poly);
-    bindMomentary(btnUnison_,     B::Unison);
-    bindMomentary(btnSolo_,       B::Solo);
-    bindMomentary(btnBankCart_,   B::Cartridge);
-    bindMomentary(btnBankInt_,    B::Internal);
-    bindMomentary(btnBankPreset_, B::Preset);
-
-    bindMomentary(btnAtVib_,      B::AtVibrato);
-    bindMomentary(btnAtBrill_,    B::AtBrilliance);
-    bindMomentary(btnAtVol_,      B::AtVolume);
-    bindMomentary(btnChainEnter_, B::ChainEnter);
-    bindMomentary(btnChainDown_,  B::ChainDown);
-    bindMomentary(btnChainUp_,    B::ChainUp);
-
-    bindMomentary(btnWrite_, B::Write);
-    bindMomentary(btnLoad_,  B::Load);
-    bindMomentary(btnSave_,  B::Save);
-    bindMomentary(btnTune_,  B::MasterTune);
-    bindMomentary(btnMidi_,  B::Midi);
-    bindMomentary(btnName_,  B::Name);
-    bindMomentary(btnEdit_,  B::Edit);
-
-    btnPortaOn_.setClickingTogglesState(true);
-    btnPortaOn_.onClick = [this]() { proc_.setPortamentoOn(btnPortaOn_.getToggleState()); };
-
-    btnHold_.setClickingTogglesState(true);
-    btnHold_.onClick = [this]() { proc_.setHoldPedal(btnHold_.getToggleState()); };
-
-    btnAudition_.onStateChange = [this]() { proc_.triggerAuditionChord(btnAudition_.isDown()); };
-    btnPanic_.onClick   = [this]() { proc_.allNotesOff(); };
-    btnVersion_.onClick = [this]() { proc_.triggerVersionBanner(); };
-    btnLoadRom_.onClick = [this]() { openRomChooser(); };
-
-    btnPg800_.setClickingTogglesState(true);
-    btnPg800_.onClick = [this]() { setShowPg800(btnPg800_.getToggleState()); };
-
-    btnCart_.setClickingTogglesState(true);
-    btnCart_.setToggleState(true, juce::dontSendNotification);
-    btnCart_.onClick = [this]() { proc_.setCartridgeInserted(btnCart_.getToggleState()); };
-
-    btnProtect_.setClickingTogglesState(true);
-    btnProtect_.onClick = [this]() { proc_.setInternalProtect(btnProtect_.getToggleState()); };
-}
-
-void Jx8pFaceplate::setShowPg800(bool show) {
-    showPg800_ = show;
-    btnPg800_.setToggleState(show, juce::dontSendNotification);
-    pg800_.setVisible(show);
-    if (onHeightModeChanged) onHeightModeChanged();
-    resized();
-    repaint();
-}
-
-void Jx8pFaceplate::openRomChooser() {
-    fileChooser_ = std::make_unique<juce::FileChooser>(
-        "Select Roland JX-8P v2.1 ROM (.zip, .rom, or .syx)",
-        juce::File::getSpecialLocation(juce::File::userHomeDirectory).getChildFile("Downloads"),
-        "*.zip;*.rom;*.bin;*.syx");
-
-    fileChooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-        [this](const juce::FileChooser& fc) {
-            auto f = fc.getResult();
-            if (f.existsAsFile()) {
-                proc_.loadRomFromFile(f);
-                syncFromProcessor();
-            }
-        });
-}
-
-void Jx8pFaceplate::setInjectedSnapshot(const JX8PUiSnapshot& snap) {
-    injected_ = true;
-    applySnapshot(snap);
-}
-
-void Jx8pFaceplate::syncFromProcessor() {
-    if (injected_) return;
-    applySnapshot(proc_.getUiSnapshot());
-}
-
-void Jx8pFaceplate::applySnapshot(const JX8PUiSnapshot& s) {
-    snap_ = s;
-    vfd_.update(snap_.vfdChars, snap_.vfdBlink, snap_.vfdCursorCol, snap_.vfdCursorBlink, snap_.romLoaded);
-    pg800_.syncFromSnapshot(snap_);
-    bender_.setVisualState(snap_.pitchBend, snap_.modPush);
-    bendRange_.setIndex(snap_.bendRangeIdx);
-    keyboard_.syncMidiNotes(snap_.activeNotes);
-
-    btnPortaOn_.setToggleState(snap_.portaOn, juce::dontSendNotification);
-    btnHold_.setToggleState(snap_.holdPedal, juce::dontSendNotification);
-    btnCart_.setToggleState(snap_.cartridgeInserted, juce::dontSendNotification);
-    btnProtect_.setToggleState(snap_.internalProtect, juce::dontSendNotification);
-
-    btnBankCart_.setToggleState(snap_.activeBank == 0, juce::dontSendNotification);
-    btnBankInt_.setToggleState(snap_.activeBank == 1, juce::dontSendNotification);
-    btnBankPreset_.setToggleState(snap_.activeBank == 2 || snap_.activeBank == 3, juce::dontSendNotification);
-
-    // Update all 32 tactile membrane tone pads with live bank names (or Edit param group hints)
-    static constexpr const char* kEditHints[9] = {
-        "DCO-1", "DCO-2", "DCO MOD", "MIXER", "VCF", "VCA/CHOR", "LFO", "ENV-1", "ENV-2"
-    };
-    const bool inEdit = (snap_.editMode == 7);
-    for (int i = 0; i < 32; ++i) {
-        juce::String sub;
-        if (inEdit) {
-            sub = (i < 9) ? juce::String(kEditHints[i]) : "";
-        } else {
-            sub = snap_.bankToneNames[size_t(i)];
-            if (sub.length() > 10) sub = sub.substring(0, 10);
-        }
-        bool isAct = snap_.romLoaded && !inEdit && (snap_.activeToneNum == i);
-        tonePads_[size_t(i)]->setDisplayData(sub, isAct, inEdit && i < 9);
-    }
-
-    btnPoly_.setToggleState(snap_.leds.poly, juce::dontSendNotification);
-    btnUnison_.setToggleState(snap_.leds.unison, juce::dontSendNotification);
-    btnSolo_.setToggleState(snap_.leds.solo, juce::dontSendNotification);
-    btnAtVib_.setToggleState(snap_.leds.atVibrato, juce::dontSendNotification);
-    btnAtBrill_.setToggleState(snap_.leds.atBrilliance, juce::dontSendNotification);
-    btnAtVol_.setToggleState(snap_.leds.atVolume, juce::dontSendNotification);
-
-    btnEdit_.setToggleState(snap_.editMode == 7, juce::dontSendNotification);
-    btnName_.setToggleState(snap_.editMode == 6, juce::dontSendNotification);
-    btnMidi_.setToggleState(snap_.editMode == 5, juce::dontSendNotification);
-    btnTune_.setToggleState(snap_.editMode == 4, juce::dontSendNotification);
-
-    repaint();
-}
-
-void Jx8pFaceplate::drawChassisAndSections(juce::Graphics& g) {
-    auto bounds = getLocalBounds().toFloat();
-
-    // Brushed charcoal-slate Roland chassis gradient
-    juce::ColourGradient body(JX8PLook::chassisTop(), 0.0f, 0.0f,
-                              JX8PLook::chassisBot(), 0.0f, bounds.getHeight(), false);
-    g.setGradientFill(body);
-    g.fillAll();
-
-    // Subtle anodized horizontal brushed metal micro-grain
-    for (int y = 0; y < getHeight(); y += 3) {
-        g.setColour((y & 1) ? juce::Colours::white.withAlpha(0.012f)
-                            : juce::Colours::black.withAlpha(0.018f));
-        g.drawHorizontalLine(y, 12.0f, bounds.getWidth() - 12.0f);
-    }
-
-    // Left & Right chamfered brushed gunmetal end-cheeks with recessed screw fasteners
-    auto drawEndCheek = [&](float x, bool isLeft) {
-        auto cr = juce::Rectangle<float>(x, 0.0f, 12.0f, bounds.getHeight());
-        juce::ColourGradient cg(isLeft ? juce::Colour(0xff2d323b) : juce::Colour(0xff14171c), cr.getTopLeft(),
-                                isLeft ? juce::Colour(0xff16191f) : juce::Colour(0xff2a2f38), cr.getTopRight(), false);
-        g.setGradientFill(cg);
-        g.fillRect(cr);
-        g.setColour(juce::Colours::black.withAlpha(0.55f));
-        g.drawVerticalLine(int(isLeft ? cr.getRight() : cr.getX()), 0.0f, bounds.getHeight());
-
-        // Hex screws at top & bottom of end-cheek
-        for (float sy : { 22.0f, bounds.getHeight() - 22.0f }) {
-            float cx = cr.getCentreX();
-            g.setColour(juce::Colour(0xff0b0d10));
-            g.fillEllipse(cx - 3.5f, sy - 3.5f, 7.0f, 7.0f);
-            g.setColour(juce::Colour(0xff525b68));
-            g.drawEllipse(cx - 3.0f, sy - 3.0f, 6.0f, 6.0f, 0.9f);
-            g.drawLine(cx - 2.0f, sy, cx + 2.0f, sy, 0.9f);
-        }
-    };
-    drawEndCheek(0.0f, true);
-    drawEndCheek(bounds.getWidth() - 12.0f, false);
-
-    // ---- Top Fascia Header Band (y = 0..48) ----
-    juce::ColourGradient hdrGrad(juce::Colour(0xff14171c), 0.0f, 0.0f,
-                                 juce::Colour(0xff1c2028), 0.0f, 48.0f, false);
-    g.setGradientFill(hdrGrad);
-    g.fillRect(12.0f, 0.0f, bounds.getWidth() - 24.0f, 48.0f);
-
-    // Iconic Roland JX-8P vermilion-orange + silver double accent pinstripe!
-    g.setColour(JX8PLook::rolandOrange());
-    g.fillRect(12.0f, 45.0f, bounds.getWidth() - 24.0f, 2.2f);
-    g.setColour(JX8PLook::silkIvory().withAlpha(0.28f));
-    g.fillRect(12.0f, 48.0f, bounds.getWidth() - 24.0f, 1.0f);
-
-    // Roland & JX-8P Emblem
-    g.setColour(JX8PLook::rolandOrange());
-    g.setFont(juce::FontOptions(17.5f, juce::Font::bold));
-    g.drawText("Roland", 24, 6, 76, 22, juce::Justification::centredLeft);
-
-    g.setColour(JX8PLook::silkIvory());
-    g.setFont(juce::FontOptions(22.0f, juce::Font::bold));
-    g.drawText("JX-8P", 94, 5, 86, 24, juce::Justification::centredLeft);
-
-    g.setColour(JX8PLook::silkMuted());
-    g.setFont(juce::FontOptions(8.2f, juce::Font::bold));
-    g.drawText("PROGRAMMABLE POLYPHONIC SYNTHESIZER  |  OPENAM-JX8P HARDWARE EMULATOR",
-               24, 29, 390, 12, juce::Justification::centredLeft);
-
-    // Dual-CPU Silicon Status Pill (Center of Header)
-    auto cpuPill = juce::Rectangle<float>(426.0f, 11.0f, 286.0f, 24.0f);
-    g.setColour(juce::Colour(0xff0b0e12));
-    g.fillRoundedRectangle(cpuPill, 4.0f);
-    g.setColour(juce::Colour(0xff2c3340));
-    g.drawRoundedRectangle(cpuPill, 4.0f, 1.0f);
-    JX8PLook::drawHardwareLed(g, cpuPill.getX() + 12.0f, cpuPill.getCentreY(), 3.0f,
-                              snap_.romLoaded ? JX8PLook::vfdCyan() : JX8PLook::ledRed(), snap_.romLoaded);
-    g.setColour(snap_.romLoaded ? JX8PLook::silkIvory().withAlpha(0.90f) : JX8PLook::rolandAmber());
-    g.setFont(juce::FontOptions(9.2f, juce::Font::bold));
-    juce::String statusTxt = snap_.statusToast.isNotEmpty()
-        ? snap_.statusToast
-        : (snap_.romLoaded ? ("HD6303R + 8031 LIVE  |  " + snap_.romSource)
-                           : "DROP ROLAND JX-8P v2.1 ROM (.ZIP / .ROM)");
-    g.drawFittedText(statusTxt, cpuPill.reduced(22.0f, 2.0f).withTrimmedLeft(2.0f).toNearestInt(),
-                     juce::Justification::centredLeft, 1, 0.85f);
-
-    // ---- Helper for recessed hardware section panels ----
-    auto drawSectionWell = [&](juce::Rectangle<int> rect, const char* title, juce::Colour accent) {
-        auto rf = rect.toFloat();
-        g.setColour(juce::Colour(0xff101318));
-        g.fillRoundedRectangle(rf, 5.0f);
-        g.setColour(juce::Colour(0xff2c3340));
-        g.drawRoundedRectangle(rf.reduced(0.5f), 5.0f, 1.0f);
-
-        // Top silkscreen header strip
-        g.setColour(accent);
-        g.fillRoundedRectangle(rf.getX() + 7.0f, rf.getY() + 5.0f, 3.0f, 9.0f, 1.0f);
-        g.setColour(JX8PLook::silkIvory().withAlpha(0.88f));
-        g.setFont(juce::FontOptions(8.8f, juce::Font::bold));
-        g.drawText(title, int(rf.getX()) + 14, int(rf.getY()) + 3, rect.getWidth() - 18, 12, juce::Justification::centredLeft);
+    volSlider_ = makeCheekCtrl("master_volume", "VOLUME", jx8p_ui::JX8PControl::Style::Slider, 1.0f / 1.5f);
+    volSlider_->onValueChanged = [this](const juce::String&, float norm) {
+        if (auto* p = proc_.apvts.getParameter("master_volume"))
+            p->setValueNotifyingHost(std::clamp(norm, 0.0f, 1.0f));
     };
 
-    // Row 1 Section Wells (y = 56..202)
-    drawSectionWell({ 20,  56, 168, 146 }, "PERFORMANCE FADERS", JX8PLook::rolandOrange());
-    drawSectionWell({ 196, 56, 146, 146 }, "KEY ASSIGN / BANK",  JX8PLook::ledRed());
-    drawSectionWell({ 888, 56,  66, 146 }, "EDIT",               JX8PLook::vfdCyan());
-    drawSectionWell({ 962, 56, 258, 146 }, "AFTERTOUCH / CHAIN / MODE", JX8PLook::rolandAmber());
+    atSlider_ = makeCheekCtrl("aftertouch", "AFTER TOUCH", jx8p_ui::JX8PControl::Style::Slider, 0.0f);
+    atSlider_->onValueChanged = [this](const juce::String&, float norm) { proc_.setAftertouch(norm); };
 
-    // Fader silkscreen captions
-    g.setColour(JX8PLook::silkMuted());
-    g.setFont(juce::FontOptions(8.2f, juce::Font::bold));
-    g.drawText("VOLUME", 26,  72, 48, 11, juce::Justification::centred);
-    g.drawText("PORTA",  80,  72, 48, 11, juce::Justification::centred);
-    g.drawText("A.TOUCH",134, 72, 48, 11, juce::Justification::centred);
-    g.drawText("PARAM",  892, 72, 58, 11, juce::Justification::centred);
+    editSlider_ = makeCheekCtrl("edit_slider", "EDIT", jx8p_ui::JX8PControl::Style::Slider, 0.5f);
+    editSlider_->onValueChanged = [this](const juce::String&, float norm) { proc_.setEditSlider(norm); };
 
-    // Row 2 Left: Bender / Mod / Switches Well (y = 210..374)
-    drawSectionWell({ 20, 210, 168, 164 }, "BENDER / MODULATION", JX8PLook::rolandOrange());
-    g.setColour(JX8PLook::silkMuted());
-    g.setFont(juce::FontOptions(8.0f, juce::Font::bold));
-    g.drawText("BEND RANGE (SEMITONES)", 28, 326, 152, 11, juce::Justification::centred);
-
-    // Row 2 Right: Iconic 32-Pad Membrane Touch-Switch Panel Frame
-    {
-        auto mf = matrixFrameRect_.toFloat();
-        g.setColour(juce::Colour(0xff101318));
-        g.fillRoundedRectangle(mf, 5.0f);
-        g.setColour(juce::Colour(0xff2c3340));
-        g.drawRoundedRectangle(mf.reduced(0.5f), 5.0f, 1.0f);
-
-        // Bank label & subtle Roland membrane header strip (pure ASCII to prevent Windows codepage issues)
-        static constexpr const char* kBankTitles[4] = {
-            "CARTRIDGE BANK (M-16C)  |  TONES 1-32",
-            "INTERNAL USER MEMORY  |  TONES 1-32",
-            "FACTORY PRESET BANK A  |  TONES 1-32",
-            "FACTORY PRESET BANK B  |  TONES 1-32"
-        };
-        const char* bankTitle = (snap_.editMode == 7)
-            ? "PARAMETER EDIT KEYPAD  |  ENTER 2-DIGIT CODE (11-95) + ADJUST EDIT FADER"
-            : kBankTitles[snap_.activeBank & 3];
-
-        g.setColour(snap_.editMode == 7 ? JX8PLook::rolandAmber() : JX8PLook::rolandOrange());
-        g.fillRoundedRectangle(mf.getX() + 8.0f, mf.getY() + 6.0f, 4.0f, 10.0f, 1.5f);
-        g.setColour(JX8PLook::silkIvory());
-        g.setFont(juce::FontOptions(9.2f, juce::Font::bold));
-        g.drawText(bankTitle, int(mf.getX()) + 17, int(mf.getY()) + 4, 620, 14, juce::Justification::centredLeft);
-
-        // Quick parameter reference legend on right side of membrane header
-        g.setColour(JX8PLook::silkMuted());
-        g.setFont(juce::FontOptions(8.0f, juce::Font::bold));
-        g.drawText("11-15 DCO1  |  21-27 DCO2  |  41-45 MIX  |  51-58 VCF  |  61-64 VCA/CHOR  |  71-74 LFO  |  81-95 ENV",
-                   int(mf.getRight()) - 525, int(mf.getY()) + 5, 515, 12, juce::Justification::centredRight);
-    }
-
-    // Center Telemetry Console right beneath the VFD
-    drawTelemetryConsole(g, telemRect_.toFloat());
-}
-
-void Jx8pFaceplate::drawTelemetryConsole(juce::Graphics& g, juce::Rectangle<float> area) {
-    g.setColour(juce::Colour(0xff0a0d11));
-    g.fillRoundedRectangle(area, 5.0f);
-    g.setColour(juce::Colour(0xff2c3340));
-    g.drawRoundedRectangle(area.reduced(0.5f), 5.0f, 1.0f);
-
-    auto inner = area.reduced(7.0f, 5.0f);
-
-    // 1) 6 Analog Voice Cards (IR3R05 VCF + VCA live bars!)
-    auto voiceBox = inner.removeFromLeft(224.0f);
-    float vw = voiceBox.getWidth() / 6.0f;
-    for (int v = 0; v < 6; ++v) {
-        auto cell = juce::Rectangle<float>(voiceBox.getX() + float(v) * vw, voiceBox.getY(), vw - 3.0f, voiceBox.getHeight());
-        const auto& vt = snap_.voices[size_t(v)];
-
-        g.setColour(vt.active ? juce::Colour(0xff13221d) : juce::Colour(0xff12151b));
-        g.fillRoundedRectangle(cell, 3.0f);
-        g.setColour(vt.active ? JX8PLook::vfdCyan().withAlpha(0.55f) : juce::Colour(0xff252b35));
-        g.drawRoundedRectangle(cell, 3.0f, 0.8f);
-
-        // Voice label + LED pip
-        g.setColour(vt.active ? JX8PLook::vfdCyan() : JX8PLook::silkMuted());
-        g.setFont(juce::FontOptions(8.2f, juce::Font::bold));
-        g.drawText("V" + juce::String(v + 1), cell.withHeight(12.0f), juce::Justification::centred);
-
-        // Twin vertical mini-bars: left = VCF cutoff (amber), right = VCA env (cyan)
-        auto bars = cell.withTrimmedTop(13.0f).withTrimmedBottom(10.0f).reduced(5.0f, 0.0f);
-        float bw = (bars.getWidth() - 3.0f) * 0.5f;
-        auto vcfR = juce::Rectangle<float>(bars.getX(), bars.getY(), bw, bars.getHeight());
-        auto vcaR = juce::Rectangle<float>(bars.getX() + bw + 3.0f, bars.getY(), bw, bars.getHeight());
-
-        g.setColour(juce::Colour(0xff080a0d));
-        g.fillRect(vcfR);
-        g.fillRect(vcaR);
-
-        float vcfH = vcfR.getHeight() * std::clamp(vt.vcfCv, 0.0f, 1.0f);
-        float vcaH = vcaR.getHeight() * std::clamp(vt.vcaCv, 0.0f, 1.0f);
-        g.setColour(JX8PLook::rolandAmber().withAlpha(vt.active ? 0.95f : 0.35f));
-        g.fillRect(vcfR.withTop(vcfR.getBottom() - vcfH));
-        g.setColour(JX8PLook::vfdCyan().withAlpha(vt.active ? 0.95f : 0.25f));
-        g.fillRect(vcaR.withTop(vcaR.getBottom() - vcaH));
-
-        g.setColour(JX8PLook::silkMuted().withAlpha(0.70f));
-        g.setFont(juce::FontOptions(6.8f, juce::Font::plain));
-        g.drawText("F  A", cell.withTop(cell.getBottom() - 10.0f), juce::Justification::centred);
-    }
-
-    inner.removeFromLeft(7.0f);
-
-    // 2) Live Phosphor-Cyan Audio Oscilloscope (zero-crossing triggered over 768 samples = ~16 ms!)
-    auto scopeBox = inner.removeFromLeft(136.0f);
-    g.setColour(juce::Colour(0xff05100d));
-    g.fillRoundedRectangle(scopeBox, 3.5f);
-    g.setColour(juce::Colour(0xff193930));
-    g.drawRoundedRectangle(scopeBox, 3.5f, 0.9f);
-    // Subtle CRT graticule grid
-    g.setColour(JX8PLook::vfdCyan().withAlpha(0.08f));
-    g.drawHorizontalLine(int(scopeBox.getCentreY()), scopeBox.getX() + 2.0f, scopeBox.getRight() - 2.0f);
-    g.drawVerticalLine(int(scopeBox.getCentreX()), scopeBox.getY() + 2.0f, scopeBox.getBottom() - 2.0f);
-
-    int trig = 0;
-    for (int i = 1; i < 360; ++i) {
-        if (snap_.scope[size_t(i - 1)] <= 0.0f && snap_.scope[size_t(i)] > 0.0f) {
-            trig = i;
-            break;
-        }
-    }
-    // Auto-gain normalization for crisp visibility without clipping
-    float scPeak = 0.08f;
-    for (int i = trig; i < trig + 640 && i < 1024; ++i)
-        scPeak = std::max(scPeak, std::abs(snap_.scope[size_t(i)]));
-    float scGain = std::min(3.5f, 0.82f / scPeak);
-
-    juce::Path wave;
-    auto sr = scopeBox.reduced(3.0f, 4.0f);
-    constexpr int kPts = 128;
-    for (int i = 0; i < kPts; ++i) {
-        int idx = std::min(1023, trig + i * 5);
-        float x = sr.getX() + sr.getWidth() * (float(i) / float(kPts - 1));
-        float s = std::clamp(snap_.scope[size_t(idx)] * scGain, -1.0f, 1.0f);
-        float y = sr.getCentreY() - s * (sr.getHeight() * 0.45f);
-        if (i == 0) wave.startNewSubPath(x, y);
-        else        wave.lineTo(x, y);
-    }
-    g.setColour(JX8PLook::vfdCyan().withAlpha(0.28f));
-    g.strokePath(wave, juce::PathStrokeType(3.2f));
-    g.setColour(JX8PLook::vfdCyan());
-    g.strokePath(wave, juce::PathStrokeType(1.35f));
-
-    inner.removeFromLeft(7.0f);
-
-    // 3) Hardware uPD8155H Signal Badges + Segmented Stereo VU Meters
-    auto rightBox = inner;
-    auto badgeRow = rightBox.removeFromTop(21.0f);
-
-    auto wfName = [](jx8p::JX8PAnalog::Wave w) -> const char* {
-        switch (w) {
-            case jx8p::JX8PAnalog::Wave::Noise:  return "NOIS";
-            case jx8p::JX8PAnalog::Wave::Square: return "SQR";
-            case jx8p::JX8PAnalog::Wave::Pulse:  return "PLS";
-            case jx8p::JX8PAnalog::Wave::Saw:    return "SAW";
-        }
-        return "SAW";
-    };
-    auto xmName = [](jx8p::JX8PAnalog::XMod m) -> const char* {
-        switch (m) {
-            case jx8p::JX8PAnalog::XMod::Off:      return "OFF";
-            case jx8p::JX8PAnalog::XMod::Sync1:    return "SNC1";
-            case jx8p::JX8PAnalog::XMod::Sync2:    return "SNC2";
-            case jx8p::JX8PAnalog::XMod::CrossMod: return "XMOD";
-        }
-        return "OFF";
-    };
-    auto chName = [](jx8p::JX8PAnalog::ChorusMode c) -> const char* {
-        switch (c) {
-            case jx8p::JX8PAnalog::ChorusMode::Off:     return "CH:OFF";
-            case jx8p::JX8PAnalog::ChorusMode::Chorus1: return "CHOR I";
-            case jx8p::JX8PAnalog::ChorusMode::Chorus2: return "CHOR II";
-        }
-        return "CH:OFF";
+    bendRangeSw_ = makeCheekCtrl("bend_range", "BEND RANGE", jx8p_ui::JX8PControl::Style::DetentedSwitch,
+                                 0.0f, 4, { "2", "3", "4", "7" });
+    bendRangeSw_->onValueChanged = [this](const juce::String&, float norm) {
+        const int idx = std::clamp(int(std::lround(norm * 3.0f)), 0, 3);
+        proc_.setBendRangeIndex(idx);
     };
 
-    auto drawBadge = [&](juce::Rectangle<float> br, const juce::String& txt, juce::Colour col, bool lit) {
-        g.setColour(lit ? col.withAlpha(0.20f) : juce::Colour(0xff141820));
-        g.fillRoundedRectangle(br, 2.5f);
-        g.setColour(lit ? col.withAlpha(0.85f) : juce::Colour(0xff2c3340));
-        g.drawRoundedRectangle(br, 2.5f, 0.8f);
-        g.setColour(lit ? col.brighter(0.25f) : JX8PLook::silkMuted());
-        g.setFont(juce::FontOptions(7.6f, juce::Font::bold));
-        g.drawText(txt, br, juce::Justification::centred);
+    portaSlider_ = makeCheekCtrl("porta_time", "PORTAMENTO", jx8p_ui::JX8PControl::Style::CompactSlider, 0.0f);
+    portaSlider_->onValueChanged = [this](const juce::String&, float norm) { proc_.setPortamentoTime(norm); };
+
+    portaOnSw_ = makeCheekCtrl("porta_on", "ON/OFF", jx8p_ui::JX8PControl::Style::DetentedSwitch,
+                               0.0f, 2, { "OFF", "ON", "", "" });
+    portaOnSw_->onValueChanged = [this](const juce::String&, float norm) { proc_.setPortamentoOn(norm >= 0.5f); };
+
+    // ---- 4) Lower-Left JX-8P-Inspired Pitch/Mod Wheel Bay (+ Classic Bender Option) ----
+    wheelBay_.setClassicBenderMode(proc_.getExtendedSettings().useClassicBender);
+    wheelBay_.setScrollWheelEnabled(proc_.getExtendedSettings().scrollWheelEnabled);
+    wheelBay_.onPitchChanged = [this](float bp) { proc_.setPitchBend(bp); };
+    wheelBay_.onModWheelChanged = [this](float norm) { proc_.setModWheel(norm); };
+    wheelBay_.onModTriggerChanged = [this](bool pushed) { proc_.setModTrigger(pushed); };
+    stage_.addAndMakeVisible(wheelBay_);
+
+    // ---- 5) 61-Key Velocity + Aftertouch Keybed over Dark Black Dust Felt ----
+    keyboard_.onNoteEvent = [this](int note, int vel) { proc_.sendLocalKey(note, vel); };
+    keyboard_.onAftertouchDrag = [this](float norm) { proc_.setAftertouch(norm); };
+    stage_.addAndMakeVisible(keyboard_);
+
+    // ---- 6) Collapsible Authentic May 1985 Roland PG-800 Deck ----
+    pg800_.onParamContextMenu = [this](const juce::String& id, juce::Component& anchor, const juce::MouseEvent&) {
+        showParamMenu(id, anchor);
     };
+    pg800_.setScrollWheelEnabled(proc_.getExtendedSettings().scrollWheelEnabled);
+    stage_.addChildComponent(pg800_);
 
-    float bw = (badgeRow.getWidth() - 6.0f) / 3.0f;
-    drawBadge(badgeRow.removeFromLeft(bw),
-              juce::String(wfName(snap_.dco1Wave)) + "+" + wfName(snap_.dco2Wave),
-              JX8PLook::rolandAmber(), true);
-    badgeRow.removeFromLeft(3.0f);
-    drawBadge(badgeRow.removeFromLeft(bw),
-              xmName(snap_.xmodMode),
-              JX8PLook::rolandOrange(), snap_.xmodMode != jx8p::JX8PAnalog::XMod::Off);
-    badgeRow.removeFromLeft(3.0f);
-    drawBadge(badgeRow,
-              chName(snap_.chorusMode),
-              JX8PLook::vfdCyan(), snap_.chorusMode != jx8p::JX8PAnalog::ChorusMode::Off);
+    buildMembraneGeometry();
+    buildEditMapGeometry();
+    populateBankSelector();
 
-    // Segmented Stereo L/R LED VU Meters
-    rightBox.removeFromTop(4.0f);
-    auto drawVuRow = [&](juce::Rectangle<float> vr, const char* chLabel, float level) {
-        g.setColour(JX8PLook::silkMuted());
-        g.setFont(juce::FontOptions(8.0f, juce::Font::bold));
-        g.drawText(chLabel, vr.removeFromLeft(11.0f), juce::Justification::centredLeft);
+    pg800Expanded_ = proc_.isPg800Expanded();
+    pg800_.setVisible(pg800Expanded_);
+    pg800ToggleBtn_.setButtonText("PG-800  ");
+    pg800ToggleBtn_.chevron = pg800Expanded_ ? SafeTopButton::Chevron::Up : SafeTopButton::Chevron::Down;
 
-        constexpr int kSegs = 16;
-        float sw = (vr.getWidth() - float(kSegs - 1) * 1.5f) / float(kSegs);
-        // Gentle perceptual boost so normal chords light 7-13 LEDs richly
-        float norm = std::clamp(std::sqrt(level * 2.2f), 0.0f, 1.0f);
-        int litCount = int(std::lround(norm * float(kSegs)));
-        for (int s = 0; s < kSegs; ++s) {
-            auto sr2 = juce::Rectangle<float>(vr.getX() + float(s) * (sw + 1.5f), vr.getY() + 1.5f, sw, vr.getHeight() - 3.0f);
-            juce::Colour segCol = (s >= 13) ? JX8PLook::ledRed()
-                                            : ((s >= 10) ? JX8PLook::rolandAmber() : JX8PLook::vfdCyan());
-            g.setColour(s < litCount ? segCol : segCol.withMultipliedBrightness(0.14f));
-            g.fillRoundedRectangle(sr2, 1.0f);
-        }
-    };
+    // Configure aspect-ratio-locked resizable window (never storing expanded height as savedEditorH_).
+    const int targetLogicalH = pg800Expanded_ ? kExpandedH : kCollapsedH;
+    const int initW = (proc_.savedEditorWidth() >= 720 && proc_.savedEditorWidth() <= 2400)
+        ? proc_.savedEditorWidth()
+        : computeFittedWidth(targetLogicalH);
+    const int initH = int(std::lround(double(initW) * double(targetLogicalH) / double(kLogicalW)));
 
-    float halfH = rightBox.getHeight() * 0.5f;
-    drawVuRow(rightBox.removeFromTop(halfH), "L", snap_.peakL);
-    drawVuRow(rightBox, "R", snap_.peakR);
-}
-
-void Jx8pFaceplate::paint(juce::Graphics& g) {
-    drawChassisAndSections(g);
-}
-
-void Jx8pFaceplate::resized() {
-    // Top bar utility buttons (y = 11..35)
-    int rx = getWidth() - 22;
-    auto placeTop = [&](juce::TextButton& b, int w) {
-        rx -= w;
-        b.setBounds(rx, 11, w, 24);
-        rx -= 5;
-    };
-    placeTop(btnLoadRom_,  74);
-    placeTop(btnPg800_,    66);
-    placeTop(btnAudition_, 74);
-    placeTop(btnPanic_,    52);
-    placeTop(btnVersion_,  42);
-    placeTop(btnCart_,     54);
-    placeTop(btnProtect_,  48);
-
-    // ---- Row 1 (y = 56..202) ----
-    // 1) Left Performance Faders (x = 20..188)
-    sldVolume_.setBounds(30,  84, 40, 110);
-    sldPortaTime_.setBounds(84,  84, 40, 110);
-    sldAftertouch_.setBounds(138, 84, 40, 110);
-
-    // 2) Key Assign & Bank Matrix (x = 196..342)
-    btnPoly_.setBounds(204, 76, 62, 36);
-    btnUnison_.setBounds(204, 116, 62, 36);
-    btnSolo_.setBounds(204, 156, 62, 36);
-
-    btnBankCart_.setBounds(272, 76, 62, 36);
-    btnBankInt_.setBounds(272, 116, 62, 36);
-    btnBankPreset_.setBounds(272, 156, 62, 36);
-
-    // 3) Center NEC FIP16A5 VFD + Live Analog Telemetry Console (x = 350..880)
-    vfd_.setBounds(350, 56, 530, 72);
-    telemRect_ = juce::Rectangle<int>(350, 134, 530, 68);
-
-    // 4) Master Parameter Edit Fader (x = 888..954)
-    sldEdit_.setBounds(901, 84, 40, 110);
-
-    // 5) Right Aftertouch, Patch Chain & Mode Buttons (x = 962..1220)
-    btnAtVib_.setBounds(970,  76, 78, 34);
-    btnAtBrill_.setBounds(1052, 76, 78, 34);
-    btnAtVol_.setBounds(1134, 76, 78, 34);
-
-    btnChainEnter_.setBounds(970,  113, 78, 27);
-    btnChainDown_.setBounds(1052, 113, 78, 27);
-    btnChainUp_.setBounds(1134, 113, 78, 27);
-
-    // Mode strip (2 crisp rows: WRITE/LOAD/SAVE/M.TUNE + MIDI/NAME/EDIT)
-    btnWrite_.setBounds(970,  145, 58, 23);
-    btnLoad_.setBounds(1031, 145, 58, 23);
-    btnSave_.setBounds(1092, 145, 58, 23);
-    btnTune_.setBounds(1153, 145, 59, 23);
-
-    btnMidi_.setBounds(970,  172, 78, 24);
-    btnName_.setBounds(1052, 172, 78, 24);
-    btnEdit_.setBounds(1134, 172, 78, 24);
-
-    // ---- Row 2 (y = 210..374) ----
-    // Left: Porta/Hold + 3D Bender Paddle + 4-step Bend Range Switch
-    btnPortaOn_.setBounds(28,  228, 74, 34);
-    btnHold_.setBounds(106, 228, 74, 34);
-    bender_.setBounds(28, 268, 152, 54);
-    bendRange_.setBounds(28, 338, 152, 30);
-
-    // Right: Iconic 32-Pad Roland Membrane Matrix (x = 196..1220, y = 210..374)
-    matrixFrameRect_ = juce::Rectangle<int>(196, 210, 1024, 164);
-    {
-        auto grid = matrixFrameRect_.reduced(8, 6);
-        grid.removeFromTop(18); // Bank title bar
-        const int gapX = 4;
-        const int gapY = 6;
-        int pw = (grid.getWidth() - gapX * 15) / 16;
-        int ph = (grid.getHeight() - gapY) / 2;
-        for (int i = 0; i < 32; ++i) {
-            int row = i / 16;
-            int col = i % 16;
-            int px = grid.getX() + col * (pw + gapX);
-            int py = grid.getY() + row * (ph + gapY);
-            tonePads_[size_t(i)]->setBounds(px, py, pw, ph);
-        }
-    }
-
-    // ---- Row 3: 61-Key Sculpted Roland Keybed (y = 382..576) ----
-    keyboard_.setBounds(20, 382, getWidth() - 40, 194);
-
-    // ---- Optional Docked Roland PG-800 Programmer Deck (y = 584..850) ----
-    if (showPg800_) {
-        pg800_.setBounds(20, 584, getWidth() - 40, 266);
-    }
-}
-
-// ============================================================================
-// OpenJX8PEditor: Aspect-Locked Resizable Commercial Wrapper
-// ============================================================================
-OpenJX8PEditor::OpenJX8PEditor(OpenJX8PProcessor& proc)
-    : AudioProcessorEditor(&proc), proc_(proc), faceplate_(proc) {
-    setTitle("OpenAM-JX8P");
-    setDescription("Hardware-Level Roland JX-8P Dual-CPU Synthesizer + PG-800 Programmer");
-    std::fill(std::begin(qwertyHeld_), std::end(qwertyHeld_), false);
-
-    addAndMakeVisible(faceplate_);
-    addAndMakeVisible(hoverBar_);
-
-    suite::SuiteToolbar::Callbacks tb;
-    tb.onOpenBrowser = [this]() { togglePatchBrowserOverlay(); };
-    tb.onPrevPatch = [this]() { proc_.setCurrentProgram((proc_.getCurrentProgram() + 95) % 96); };
-    tb.onNextPatch = [this]() { proc_.setCurrentProgram((proc_.getCurrentProgram() + 1) % 96); };
-    tb.onUndo = [this]() { proc_.performUndo(); syncFromProcessor(); };
-    tb.onRedo = [this]() { proc_.performRedo(); syncFromProcessor(); };
-    tb.onSelectAb = [this](int slot) { proc_.selectAbSlot(slot); syncFromProcessor(); };
-    tb.onCopyAb = [this]() { proc_.copyActiveAbSlot(); };
-    tb.onPanic = [this]() { proc_.allNotesOff(); };
-    tb.onMasterVolumeChanged = [this](float db) {
-        auto s = proc_.getExtendedSettings();
-        s.rt.masterVolumeDb = db;
-        proc_.applyExtendedSettings(s);
-    };
-    tb.onLimiterModeChanged = [this](int mode) {
-        auto s = proc_.getExtendedSettings();
-        s.rt.limiterMode = mode;
-        proc_.applyExtendedSettings(s);
-    };
-    tb.onMasterLockToggled = [this](bool locked) {
-        auto s = proc_.getExtendedSettings();
-        s.rt.lockMasterSection = locked;
-        proc_.applyExtendedSettings(s);
-    };
-    tb.onTogglePostFx = [this]() { setShowPg800(!faceplate_.isPg800Visible()); };
-    tb.onZoomSelected = [this](float sc) {
-        const float eff = (sc <= 0.0f) ? 1.0f : std::clamp(sc, 0.50f, 2.00f);
-        updateAspectForMode(eff);
-    };
-    tb.onOpenSettings = [this]() { toggleExtendedSettingsOverlay(); };
-    tb.onRenderWav = [this]() { return proc_.renderPreviewWav(); };
-
-    suiteToolbar_ = std::make_unique<suite::SuiteToolbar>(std::move(tb), false, true, false);
-    addAndMakeVisible(*suiteToolbar_);
-
-    faceplate_.onHoverInfo = [this](const juce::String& n, const juce::String& v, int cc, bool lck, bool lrn, const juce::String& d) {
-        if (n.isEmpty()) hoverBar_.clearInfo();
-        else hoverBar_.setInfo(n, v, cc, lck, lrn, d);
-    };
-    faceplate_.onHeightModeChanged = [this]() {
-        const float curScale = (getWidth() > 200) ? (float(getWidth()) / float(kWidth)) : 1.0f;
-        if (suiteToolbar_) suiteToolbar_->setPostFxActive(faceplate_.isPg800Visible());
-        updateAspectForMode(curScale);
-    };
-
-    applyUiPreferences(proc_.getExtendedSettings());
     setResizable(true, true);
+    getConstrainer()->setFixedAspectRatio(double(kLogicalW) / double(targetLogicalH));
+    setResizeLimits(720, int(std::lround(720.0 * double(targetLogicalH) / double(kLogicalW))),
+                    2400, int(std::lround(2400.0 * double(targetLogicalH) / double(kLogicalW))));
+    setSize(initW, initH);
 
-    const int savedW = proc_.savedEditorWidth();
-    const float initScale = (savedW >= 620) ? std::clamp(float(savedW) / float(kWidth), 0.50f, 2.00f) : 1.0f;
-    updateAspectForMode(initScale);
-    syncFromProcessor();
+    layoutStageChildren();
+    refreshFromProcessorNow();
     startTimerHz(30);
 }
 
 OpenJX8PEditor::~OpenJX8PEditor() {
     stopTimer();
+    juce::PopupMenu::dismissAllActiveMenus();
+    fileChooser_.reset();
+    releaseAllPerformanceInputs();
+    pg800_.cancelAllGestures();
+    for (auto* c : cheekControls_) c->cancelActiveGesture();
+    if (patchBrowser_ != nullptr) patchBrowser_->setLookAndFeel(nullptr);
+    if (settingsDialog_ != nullptr) settingsDialog_->setLookAndFeel(nullptr);
+    patchBrowser_.reset();
+    settingsDialog_.reset();
+    stage_.setLookAndFeel(nullptr);
+    setLookAndFeel(nullptr);
 }
 
-void OpenJX8PEditor::updateAspectForMode(float targetScale) {
-    const float sc = std::clamp(targetScale, 0.50f, 2.00f);
-    const int baseH = faceplate_.isPg800Visible() ? kHeightPg800 : kHeight;
-    getConstrainer()->setFixedAspectRatio(double(kWidth) / double(baseH));
-    setResizeLimits(int(std::lround(kWidth * 0.50)), int(std::lround(baseH * 0.50)),
-                    int(std::lround(kWidth * 2.00)), int(std::lround(baseH * 2.00)));
-    setSize(int(std::lround(double(kWidth) * sc)), int(std::lround(double(baseH) * sc)));
-}
-
-void OpenJX8PEditor::setShowPg800(bool show) {
-    faceplate_.setShowPg800(show);
-}
-
-void OpenJX8PEditor::applyUiPreferences(const suite::ExtendedSettings& s) {
-    uiTheme_ = s.theme;
-    qwertyEnabled_ = (proc_.wrapperType == juce::AudioProcessor::wrapperType_Standalone) || s.qwertyCaptureEnabled;
-    showHoverBar_ = s.hoverBarEnabled;
-    setWantsKeyboardFocus(qwertyEnabled_);
-    faceplate_.setScrollWheelEnabled(s.scrollWheelEnabled);
-    tooltipWindow_.setMillisecondsBeforeTipAppears(s.tooltipsEnabled ? 550 : 600000);
-
-    const auto th = suite::ToolbarTheme::forTheme(uiTheme_, juce::Colour(0xFFE85D2Au));
-    if (suiteToolbar_) suiteToolbar_->setTheme(th);
-    hoverBar_.setTheme(th);
-    hoverBar_.setVisible(showHoverBar_);
-    if (patchBrowser_) patchBrowser_->setTheme(th);
-    if (settingsDialog_) settingsDialog_->setTheme(th);
-    resized();
-}
-
-void OpenJX8PEditor::syncFromProcessor() {
-    faceplate_.syncFromProcessor();
-    if (!suiteToolbar_) return;
-    const auto st = proc_.getUiSnapshot();
-    const auto& ext = proc_.getExtendedSettings();
-    const auto prog = proc_.getProgramName(proc_.getCurrentProgram()).trim();
-    suiteToolbar_->setPatchDisplay(prog, proc_.isPatchDirty());
-    suiteToolbar_->setUndoState(proc_.canUndo(), proc_.canRedo());
-    suiteToolbar_->setAbState(proc_.abActiveSlot());
-    suiteToolbar_->setMasterState(ext.rt.masterVolumeDb, ext.rt.limiterMode, ext.rt.lockMasterSection);
-    suiteToolbar_->setPostFxActive(faceplate_.isPg800Visible());
-    int voices = 0;
-    for (const auto& v : st.voices) if (v.active || v.vcaCv > 0.01f) ++voices;
-    suiteToolbar_->updateTelemetry(st.peakL, st.peakR, st.limiterGrDb, st.clipped, voices, st.cpuLoadPct);
-}
-
-void OpenJX8PEditor::timerCallback() {
-    faceplate_.tickBlink();
-    syncFromProcessor();
-}
-
-void OpenJX8PEditor::paint(juce::Graphics& g) {
-    g.fillAll(juce::Colour(0xff14171c));
-}
-
-void OpenJX8PEditor::paintOverChildren(juce::Graphics& g) {
-    if (!dragHover_) return;
-    g.setColour(JX8PLook::vfdCyan().withAlpha(0.16f));
-    g.fillAll();
-    g.setColour(JX8PLook::vfdCyan());
-    g.drawRoundedRectangle(getLocalBounds().toFloat().reduced(8.0f), 6.0f, 2.5f);
-    g.setFont(juce::FontOptions(20.0f, juce::Font::bold));
-    g.drawText("DROP ROLAND JX-8P ROM (.ZIP / .ROM) OR SYSEX (.SYX)",
-               getLocalBounds(), juce::Justification::centred);
-}
-
-void OpenJX8PEditor::resized() {
-    const int w = getWidth();
-    const int h = getHeight();
-    if (w >= 620) proc_.setSavedEditorSize(w, h);
-
-    const int topH = kToolbarH;
-    const int botH = showHoverBar_ ? kHoverH : 0;
-    if (suiteToolbar_) suiteToolbar_->setBounds(0, 0, w, topH);
-    if (showHoverBar_) hoverBar_.setBounds(0, h - botH, w, botH);
-
-    const int availH = std::max(100, h - topH - botH);
-    const int fpW = Jx8pFaceplate::kLogicalW;
-    const int fpH = faceplate_.isPg800Visible() ? Jx8pFaceplate::kLogicalHPg800 : Jx8pFaceplate::kLogicalH;
-    faceplate_.setBounds(0, 0, fpW, fpH);
-    const float sx = float(w) / float(fpW);
-    const float sy = float(availH) / float(fpH);
-    const float sc = std::min(sx, sy);
-    const float ox = (float(w) - float(fpW) * sc) * 0.5f;
-    const float oy = float(topH) + (float(availH) - float(fpH) * sc) * 0.5f;
-    faceplate_.setTransform(juce::AffineTransform::scale(sc).translated(ox, oy));
-
-    const auto overlayBounds = juce::Rectangle<int>(0, topH, w, availH).reduced(16, 12);
-    if (patchBrowser_) patchBrowser_->setBounds(overlayBounds);
-    if (settingsDialog_) settingsDialog_->setBounds(overlayBounds);
-    if (resizableCorner != nullptr) resizableCorner->setBounds(w - 14, h - 14, 14, 14);
-}
-
-void OpenJX8PEditor::setBrowserOverlayVisible(bool show) {
-    if (show && (patchBrowser_ == nullptr || !patchBrowser_->isVisible()))
-        togglePatchBrowserOverlay();
-    else if (!show && patchBrowser_ != nullptr && patchBrowser_->isVisible())
-        togglePatchBrowserOverlay();
-}
-
-void OpenJX8PEditor::setSettingsOverlayVisible(bool show) {
-    if (show && (settingsDialog_ == nullptr || !settingsDialog_->isVisible()))
-        toggleExtendedSettingsOverlay();
-    else if (!show && settingsDialog_ != nullptr && settingsDialog_->isVisible())
-        toggleExtendedSettingsOverlay();
-}
-
-void OpenJX8PEditor::togglePatchBrowserOverlay() {
-    if (settingsDialog_) settingsDialog_->setVisible(false);
-    if (patchBrowser_ == nullptr) {
-        suite::PatchBrowserComponent::Callbacks cb;
-        cb.onLoadPatch = [this](const suite::PatchRecord& r) { proc_.loadPatchRecord(r); syncFromProcessor(); };
-        cb.onAutoAudition = [this]() {
-            proc_.triggerAuditionChord(true);
-            juce::Timer::callAfterDelay(260, [safe = juce::Component::SafePointer<OpenJX8PEditor>(this)]() {
-                if (safe != nullptr) safe->proc_.triggerAuditionChord(false);
-            });
-        };
-        cb.onSavePatch = [this](const juce::String& name, const juce::String& bankId) {
-            proc_.saveCurrentPatchToUserBank(name, bankId);
-            if (patchBrowser_) patchBrowser_->reload();
-        };
-        cb.onSavePatchAs = cb.onSavePatch;
-        cb.onRevertPatch = [this]() { proc_.revertToSavedPatch(); syncFromProcessor(); };
-        cb.onInitPatch = [this]() { proc_.initPatch(); syncFromProcessor(); };
-        cb.onMutatePatch = [this](float amt) { proc_.mutateCurrentPatch(amt); syncFromProcessor(); };
-        cb.onCopyPatch = [this]() { proc_.copyPatchToClipboard(); };
-        cb.onPastePatch = [this]() { proc_.pastePatchFromClipboard(); syncFromProcessor(); };
-        cb.onImportFiles = [this]() {
-            fileChooser_ = std::make_unique<juce::FileChooser>("Import JX-8P SysEx / Patch / Pack", juce::File(), "*.syx;*.jx8ppatch;*.zip");
-            fileChooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles
-                                      | juce::FileBrowserComponent::canSelectMultipleItems,
-                [this](const juce::FileChooser& fc) {
-                    for (const auto& f : fc.getResults()) proc_.importPatchFile(f);
-                    if (patchBrowser_) patchBrowser_->reload();
-                });
-        };
-        cb.onExportSyx = [this]() {
-            fileChooser_ = std::make_unique<juce::FileChooser>("Export Roland JX-8P Tone (.syx)", juce::File(), "*.syx");
-            fileChooser_->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
-                [this](const juce::FileChooser& fc) {
-                    const auto dest = fc.getResult();
-                    if (dest != juce::File()) proc_.exportCurrentToneSysex(dest);
-                });
-        };
-        cb.onExportZip = [this]() {
-            fileChooser_ = std::make_unique<juce::FileChooser>("Export JX-8P Patch Pack (.zip)", juce::File(), "*.zip");
-            fileChooser_->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
-                [this](const juce::FileChooser& fc) {
-                    const auto dest = fc.getResult();
-                    if (dest != juce::File()) proc_.exportPatchPackZip(dest);
-                });
-        };
-        cb.onCreateUserBank = [this](const juce::String& n) { proc_.createUserPatchBank(n); if (patchBrowser_) patchBrowser_->reload(); };
-        cb.onRenameUserBank = [this](const juce::String& id, const juce::String& n) { proc_.renameUserPatchBank(id, n); if (patchBrowser_) patchBrowser_->reload(); };
-        cb.onDuplicateUserBank = [this](const juce::String& id) { proc_.duplicateUserPatchBank(id); if (patchBrowser_) patchBrowser_->reload(); };
-        cb.onDeleteUserBank = [this](const juce::String& id) { proc_.deleteUserPatchBank(id); if (patchBrowser_) patchBrowser_->reload(); };
-        cb.onClose = [this]() { resized(); };
-
-        patchBrowser_ = std::make_unique<suite::PatchBrowserComponent>(proc_.patchManager(), std::move(cb));
-        patchBrowser_->setTheme(suite::ToolbarTheme::forTheme(uiTheme_, juce::Colour(0xFFE85D2Au)));
-        addChildComponent(*patchBrowser_);
+int OpenJX8PEditor::computeFittedWidth(int targetLogicalH) const {
+    int maxW = 1440;
+    int maxH = 980;
+    if (const auto* disp = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay()) {
+        maxW = std::max(840, disp->userArea.getWidth() - 48);
+        maxH = std::max(540, disp->userArea.getHeight() - 72);
     }
-    const bool show = !patchBrowser_->isVisible();
-    if (show) {
-        proc_.rebuildPatchManagerBanks();
-        patchBrowser_->reload();
-    }
-    patchBrowser_->setVisible(show);
-    if (show) patchBrowser_->toFront(true);
-    resized();
+    const double scaleW = double(maxW) / double(kLogicalW);
+    const double scaleH = double(maxH) / double(targetLogicalH);
+    const double scale = std::clamp(std::min({ 1.0, scaleW, scaleH }), 0.55, 1.0);
+    return std::max(720, int(std::floor(double(kLogicalW) * scale)));
 }
 
-void OpenJX8PEditor::toggleExtendedSettingsOverlay() {
-    if (patchBrowser_) patchBrowser_->setVisible(false);
-    if (settingsDialog_ == nullptr) {
-        suite::ExtendedSettingsDialog::Callbacks cb;
-        cb.onSettingsChanged = [this](const suite::ExtendedSettings& s) {
-            proc_.applyExtendedSettings(s);
-            applyUiPreferences(s);
-        };
-        cb.onSaveCcProfile = [this](const juce::File& f) { proc_.midiCc().saveProfile(f); };
-        cb.onLoadCcProfile = [this](const juce::File& f) { proc_.midiCc().loadProfile(f); };
-        cb.onSaveDefaults = [this]() { proc_.getExtendedSettings().saveDefaults("OpenAM-JX8P"); };
-        cb.onClose = [this]() { resized(); };
+void OpenJX8PEditor::setPg800Expanded(bool expanded) {
+    if (pg800Expanded_ == expanded) return;
+    if (!expanded) pg800_.cancelAllGestures();
 
-        auto hwInfo = proc_.buildHardwareRomInfo();
-        hwInfo.onBrowseRom = [this]() {
-            fileChooser_ = std::make_unique<juce::FileChooser>("Select Roland JX-8P ROM (.zip / .rom)", juce::File(), "*.zip;*.rom;*.bin");
-            fileChooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-                [this](const juce::FileChooser& fc) {
-                    const auto f = fc.getResult();
-                    if (f.existsAsFile()) proc_.loadRomFromFile(f);
-                });
-        };
-        hwInfo.onBackupNvram = [this]() {
-            fileChooser_ = std::make_unique<juce::FileChooser>("Backup JX-8P SRAM + M-16C (.bin)", juce::File(), "*.bin");
-            fileChooser_->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
-                [this](const juce::FileChooser& fc) {
-                    const auto f = fc.getResult();
-                    if (f != juce::File()) proc_.exportNvramBackup(f);
-                });
-        };
-        hwInfo.onRestoreNvram = [this]() {
-            fileChooser_ = std::make_unique<juce::FileChooser>("Restore JX-8P SRAM + M-16C (.bin)", juce::File(), "*.bin");
-            fileChooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-                [this](const juce::FileChooser& fc) {
-                    const auto f = fc.getResult();
-                    if (f.existsAsFile()) proc_.importNvramBackup(f);
-                });
-        };
+    // Preserve collapsed width cleanly; never let expanded height pollute savedEditorH_.
+    const int curW = std::max(720, getWidth());
+    pg800Expanded_ = expanded;
+    proc_.setPg800Expanded(pg800Expanded_);
+    pg800_.setVisible(pg800Expanded_);
+    pg800ToggleBtn_.setButtonText("PG-800  ");
+    pg800ToggleBtn_.chevron = pg800Expanded_ ? SafeTopButton::Chevron::Up : SafeTopButton::Chevron::Down;
+    pg800ToggleBtn_.setColour(juce::TextButton::buttonColourId,
+                              pg800Expanded_ ? juce::Colour(0xff195341) : jx8p_ui::Palette::kTopBarSurface);
 
-        settingsDialog_ = std::make_unique<suite::ExtendedSettingsDialog>(
-            proc_.getExtendedSettings(), &proc_.midiCc(), &proc_.mtsClient(),
-            hwInfo, std::move(cb), "OpenAM-JX8P");
-        settingsDialog_->setTheme(suite::ToolbarTheme::forTheme(uiTheme_, juce::Colour(0xFFE85D2Au)));
-        addChildComponent(*settingsDialog_);
-    }
-    const bool show = !settingsDialog_->isVisible();
-    settingsDialog_->setVisible(show);
-    if (show) settingsDialog_->toFront(true);
-    resized();
+    const int targetLogicalH = pg800Expanded_ ? kExpandedH : kCollapsedH;
+    const int clampedW = std::min(curW, computeFittedWidth(targetLogicalH));
+    const int nextH = int(std::lround(double(clampedW) * double(targetLogicalH) / double(kLogicalW)));
+
+    getConstrainer()->setFixedAspectRatio(double(kLogicalW) / double(targetLogicalH));
+    setResizeLimits(720, int(std::lround(720.0 * double(targetLogicalH) / double(kLogicalW))),
+                    2400, int(std::lround(2400.0 * double(targetLogicalH) / double(kLogicalW))));
+    setSize(clampedW, nextH);
+    layoutStageChildren();
+    repaint();
 }
 
-bool OpenJX8PEditor::isInterestedInFileDrag(const juce::StringArray& files) {
-    for (const auto& f : files) {
-        const auto low = f.toLowerCase();
-        if (low.endsWith(".zip") || low.endsWith(".rom") || low.endsWith(".bin")
-            || low.endsWith(".syx") || low.endsWith(".jx8ppatch"))
-            return true;
-    }
-    return false;
+void OpenJX8PEditor::setClassicBenderMode(bool classic) {
+    auto next = proc_.getExtendedSettings();
+    next.useClassicBender = classic;
+    proc_.applyExtendedSettings(next);
+    wheelBay_.setClassicBenderMode(classic);
 }
 
-void OpenJX8PEditor::filesDropped(const juce::StringArray& files, int, int) {
-    dragHover_ = false;
-    for (const auto& path : files) {
-        if (proc_.importPatchFile(juce::File(path)))
-            break;
+void OpenJX8PEditor::releaseAllPerformanceInputs() {
+    wheelBay_.releasePitchSpring();
+    keyboard_.releaseMouseNote();
+    for (int n = 0; n < 128; ++n) {
+        if (!qwertyHeldNotes_[size_t(n)]) continue;
+        qwertyHeldNotes_[size_t(n)] = false;
+        proc_.sendLocalKey(n, 0);
     }
-    syncFromProcessor();
+    if (pressedPadIdx_ >= 0 && size_t(pressedPadIdx_) < pads_.size()) {
+        proc_.pressButton(pads_[size_t(pressedPadIdx_)].button, false);
+        pressedPadIdx_ = -1;
+    }
 }
 
-static int qwertyToMidiNote(int keyCode) {
-    switch (keyCode) {
-        case 'z': case 'Z': return 48;
-        case 's': case 'S': return 49;
-        case 'x': case 'X': return 50;
-        case 'd': case 'D': return 51;
-        case 'c': case 'C': return 52;
-        case 'v': case 'V': return 53;
-        case 'g': case 'G': return 54;
-        case 'b': case 'B': return 55;
-        case 'h': case 'H': return 56;
-        case 'n': case 'N': return 57;
-        case 'j': case 'J': return 58;
-        case 'm': case 'M': return 59;
-        case 'q': case 'Q': return 60;
-        case '2':           return 61;
-        case 'w': case 'W': return 62;
-        case '3':           return 63;
-        case 'e': case 'E': return 64;
-        case 'r': case 'R': return 65;
-        case '5':           return 66;
-        case 't': case 'T': return 67;
-        case '6':           return 68;
-        case 'y': case 'Y': return 69;
-        case '7':           return 70;
-        case 'u': case 'U': return 71;
-        case 'i': case 'I': return 72;
-        default: return -1;
+void OpenJX8PEditor::syncQwertyKeys(const std::function<bool(int)>& isKeyDownFn,
+                                    juce::ModifierKeys mods,
+                                    bool forceEnable) {
+    const bool allowed = forceEnable
+        || proc_.getExtendedSettings().qwertyCaptureEnabled
+        || proc_.wrapperType == juce::AudioProcessor::wrapperType_Standalone;
+    if (!allowed || isTextEditorFocused()) {
+        for (int n = 0; n < 128; ++n) {
+            if (!qwertyHeldNotes_[size_t(n)]) continue;
+            qwertyHeldNotes_[size_t(n)] = false;
+            proc_.sendLocalKey(n, 0);
+        }
+        return;
     }
+
+    const bool anyMod = mods.isCommandDown() || mods.isCtrlDown() || mods.isAltDown();
+    for (const auto& kb : kQwertyMap) {
+        const bool down = isKeyDownFn(kb.keyCode);
+        const bool wasHeld = qwertyHeldNotes_[size_t(kb.midiNote)];
+
+        // Always allow releasing an already-held note even if Cmd/Ctrl/Alt was pressed mid-hold!
+        if (!down && wasHeld) {
+            qwertyHeldNotes_[size_t(kb.midiNote)] = false;
+            proc_.sendLocalKey(kb.midiNote, 0);
+            continue;
+        }
+        // Never trigger new notes when any modifier key is held (protects Cmd+C, Cmd+Z, etc.).
+        if (down && !wasHeld && !anyMod) {
+            qwertyHeldNotes_[size_t(kb.midiNote)] = true;
+            proc_.sendLocalKey(kb.midiNote, 104);
+        }
+    }
+}
+
+void OpenJX8PEditor::focusLost(FocusChangeType) {
+    releaseAllPerformanceInputs();
 }
 
 bool OpenJX8PEditor::keyPressed(const juce::KeyPress& key) {
     if (key == juce::KeyPress::escapeKey) {
+        releaseAllPerformanceInputs();
         proc_.allNotesOff();
+        if (isSettingsOverlayOpen()) toggleSettingsOverlay(false);
+        if (isBrowserOverlayOpen()) toggleBrowserOverlay(false);
         return true;
     }
-    if (key.getModifiers().isCommandDown() && (key.getKeyCode() == 'Z' || key.getKeyCode() == 'z')) {
-        if (key.getModifiers().isShiftDown()) return proc_.performRedo();
-        return proc_.performUndo();
-    }
-    if (!qwertyEnabled_) return false;
-    const int note = qwertyToMidiNote(key.getKeyCode());
-    if (note >= 0 && !qwertyHeld_[note]) {
-        qwertyHeld_[note] = true;
-        proc_.sendLocalKey(note, 108);
-        faceplate_.setKeyHighlight(note, true);
+    if (key.getModifiers().isCommandDown() && !isTextEditorFocused()
+        && (key.getKeyCode() == 'Z' || key.getKeyCode() == 'z')) {
+        if (key.getModifiers().isShiftDown()) {
+            proc_.performRedo();
+            refreshFromProcessorNow();
+            return true;
+        }
+        proc_.performUndo();
+        refreshFromProcessorNow();
         return true;
     }
     return false;
 }
 
 bool OpenJX8PEditor::keyStateChanged(bool) {
-    if (!qwertyEnabled_) return false;
-    static constexpr int kKeys[] = {
-        'Z','S','X','D','C','V','G','B','H','N','J','M',
-        'Q','2','W','3','E','R','5','T','6','Y','7','U','I'
+    syncQwertyKeys([](int code) { return juce::KeyPress::isKeyCurrentlyDown(code); },
+                   juce::ModifierKeys::getCurrentModifiersRealtime(), false);
+    return false;
+}
+
+juce::Rectangle<int> OpenJX8PEditor::logicalToScreenRect(juce::Component& target) const {
+    return target.getScreenBounds();
+}
+
+void OpenJX8PEditor::showParamMenu(const juce::String& paramId, juce::Component& anchor) {
+    if (paramId.isEmpty()) return;
+    juce::Component::SafePointer<OpenJX8PEditor> safe(this);
+    proc_.midiCc().showMenu(
+        paramId,
+        anchor,
+        &look_,
+        logicalToScreenRect(anchor),
+        [safe](bool opening) {
+            if (safe == nullptr) return;
+            safe->openMenuCount_ = std::max(0, safe->openMenuCount_ + (opening ? 1 : -1));
+        },
+        [safe](const juce::String&) {
+            if (safe == nullptr) return;
+            safe->proc_.pushUndoCheckpoint("menu");
+            safe->refreshFromProcessorNow();
+        });
+}
+
+void OpenJX8PEditor::populateBankSelector() {
+    bankBox_.clear(juce::dontSendNotification);
+    const auto& banks = proc_.patchManager().banks();
+    int selectedId = 1;
+    for (size_t i = 0; i < banks.size(); ++i) {
+        bankBox_.addItem(banks[i].name + " (" + juce::String(int(banks[i].patches.size())) + ")", int(i) + 1);
+        if (banks[i].id == lastSnap_.activeBankId) selectedId = int(i) + 1;
+    }
+    if (bankBox_.getNumItems() > 0) bankBox_.setSelectedId(selectedId, juce::dontSendNotification);
+}
+
+void OpenJX8PEditor::buildMembraneGeometry() {
+    using B = jx8p::JX8PBoard::Button;
+    using namespace jx8p_ui::Palette;
+    pads_.clear();
+
+    const float row1Y = 242.0f;
+    const float row2Y = 306.0f;
+    const float padH = 34.0f;
+
+    // 1) WRITE / COPY (Coral-red #EC4E49, dark ink) + EDIT (Off-white #DCDBD8, cerulean ink)
+    pads_.push_back({ B::Write,      { 184.0f, row1Y, 42.0f, padH }, kCoralPad, kCoralInk,   "WRITE",   "",     "",  false, -1 });
+    pads_.push_back({ B::Load,       { 230.0f, row1Y, 44.0f, padH }, kCoralPad, kCoralInk,   "CART_DN", "",     "",  false, -1 });
+    pads_.push_back({ B::Save,       { 278.0f, row1Y, 44.0f, padH }, kCoralPad, kCoralInk,   "CART_UP", "",     "",  false, -1 });
+
+    pads_.push_back({ B::MasterTune, { 184.0f, row2Y, 33.0f, padH }, kEditPad, kCeruleanInk, "MASTER",     "TUNE", "",  false, -1 });
+    pads_.push_back({ B::Midi,       { 220.0f, row2Y, 29.0f, padH }, kEditPad, kCeruleanInk, "MIDI",       "",     "",  false, -1 });
+    pads_.push_back({ B::Name,       { 252.0f, row2Y, 30.0f, padH }, kEditPad, kCeruleanInk, "NAME",       "",     "",  false, -1 });
+    pads_.push_back({ B::Edit,       { 285.0f, row2Y, 37.0f, padH }, kEditPad, kCeruleanInk, "PARAMETER",  "",     "",  false, -1 });
+
+    // 2) KEY MODE & AFTER TOUCH (6 Golden-yellow #F4BB28 pads + ONLY 6 Hardware Red Slit LEDs!)
+    pads_.push_back({ B::Poly,         { 334.0f, row1Y, 36.0f, padH }, kYellowPad, kYellowInk, "POLY",       "", "W", true, 0 });
+    pads_.push_back({ B::Unison,       { 374.0f, row1Y, 36.0f, padH }, kYellowPad, kYellowInk, "UNISON",     "", "X", true, 1 });
+    pads_.push_back({ B::Solo,         { 414.0f, row1Y, 36.0f, padH }, kYellowPad, kYellowInk, "SOLO",       "", "Y", true, 2 });
+
+    pads_.push_back({ B::AtVibrato,    { 334.0f, row2Y, 36.0f, padH }, kYellowPad, kYellowInk, "VIBRATO",    "", "*", true, 3 });
+    pads_.push_back({ B::AtBrilliance, { 374.0f, row2Y, 36.0f, padH }, kYellowPad, kYellowInk, "BRILLIANCE", "", "-", true, 4 });
+    pads_.push_back({ B::AtVolume,     { 414.0f, row2Y, 36.0f, padH }, kYellowPad, kYellowInk, "VOLUME",     "", ",", true, 5 });
+
+    // 3) BANK (3 off-white, NO LEDs) & PATCH CHAIN (3 sky-blue #5CB6EA, NO LEDs)
+    pads_.push_back({ B::Cartridge,  { 460.0f, row1Y, 36.0f, padH }, kEditPad,    kPadDarkInk, "CARTRIDGE", "", "Z",     false, -1 });
+    pads_.push_back({ B::Internal,   { 500.0f, row1Y, 36.0f, padH }, kEditPad,    kPadDarkInk, "INTERNAL",  "", "/",     false, -1 });
+    pads_.push_back({ B::Preset,     { 540.0f, row1Y, 36.0f, padH }, kEditPad,    kPadDarkInk, "PRESET",    "", "\\",    false, -1 });
+
+    pads_.push_back({ B::ChainEnter, { 460.0f, row2Y, 36.0f, padH }, kSkyBluePad, kSkyBlueInk, "ENTER", "",      "SPACE", false, -1 });
+    pads_.push_back({ B::ChainDown,  { 500.0f, row2Y, 36.0f, padH }, kSkyBluePad, kSkyBlueInk, "<",     "",      "",      false, -1 });
+    pads_.push_back({ B::ChainUp,    { 540.0f, row2Y, 36.0f, padH }, kSkyBluePad, kSkyBlueInk, ">",     "",      "",      false, -1 });
+
+    // 4) TONE 1..32 Matrix (2x16 warm off-white #E2E1DC, NO LEDs)
+    static constexpr const char* kNums[32] = {
+        "1","2","3","4","5","6","7","8","9","10","11","12","13","14","15","16",
+        "17","18","19","20","21","22","23","24","25","26","27","28","29","30","31","32"
     };
-    bool any = false;
-    for (int kc : kKeys) {
-        const int note = qwertyToMidiNote(kc);
-        if (note >= 0 && qwertyHeld_[note] && !juce::KeyPress::isKeyCurrentlyDown(kc)) {
-            qwertyHeld_[note] = false;
-            proc_.sendLocalKey(note, 0);
-            faceplate_.setKeyHighlight(note, false);
-            any = true;
+    static constexpr const char* kGlyphs[32] = {
+        "1","2","3","4","5","6","7","8","9","0","A","B","C","D","E","F",
+        "G","H","I","J","K","L","M","N","O","P","Q","R","S","T","U","V"
+    };
+    for (int i = 0; i < 32; ++i) {
+        const int col = i % 16;
+        const int row = i / 16;
+        const float x = 586.0f + float(col) * 30.0f;
+        const float y = (row == 0) ? row1Y : row2Y;
+        pads_.push_back({
+            static_cast<B>(i),
+            { x, y, 27.0f, padH },
+            kOffWhitePad, kPadDarkInk,
+            kNums[i], "", kGlyphs[i], false, -1
+        });
+    }
+}
+
+void OpenJX8PEditor::buildEditMapGeometry() {
+    editCells_.clear();
+
+    struct ColSpec {
+        const char* header;
+        std::vector<std::tuple<uint8_t, uint8_t, const char*>> entries;
+    };
+
+    // Authentic 59-entry 1985 Roland JX-8P printed EDIT MAP (sm_017.jpg) across 5 cols x 2 tiers.
+    const std::array<ColSpec, 10> cols = {{
+        { "DCO-1",   { {11,0,"11 RANG"}, {12,1,"12 WAVE"}, {13,2,"13 TUNE"}, {14,3,"14 LFO"},  {15,4,"15 ENV"} } },
+        { "DCO-2",   { {21,5,"21 RANG"}, {22,6,"22 WAVE"}, {23,7,"23 XMOD"}, {24,8,"24 TUNE"}, {25,9,"25 FINE"}, {26,10,"26 LFO"}, {27,11,"27 ENV"} } },
+        { "DCO MOD", { {31,15,"31 DYNA"}, {32,16,"32 MODE"} } },
+        { "MIXER",   { {41,17,"41 DCO1"}, {42,18,"42 DCO2"}, {43,19,"43 ENV"}, {44,20,"44 DYNA"}, {45,21,"45 MODE"} } },
+        { "VCF",     { {51,22,"51 HPF"},  {52,23,"52 FREQ"}, {53,24,"53 RES"}, {54,25,"54 LFO"},  {55,26,"55 ENV"}, {56,27,"56 KEYF"}, {57,28,"57 DYNA"}, {58,29,"58 MODE"} } },
+        { "VCA/CH",  { {61,30,"61 LVL"},  {62,47,"62 MODE"}, {63,31,"63 DYNA"}, {64,32,"64 CHOR"} } },
+        { "LFO",     { {71,33,"71 WAVE"}, {72,34,"72 DLY"},  {73,35,"73 RATE"}, {74,250,"74 BEND"} } },
+        { "ENV-1",   { {81,36,"81 ATT"},  {82,37,"82 DEC"},  {83,38,"83 SUS"}, {84,39,"84 REL"},  {85,40,"85 KEYF"} } },
+        { "ENV-2",   { {91,41,"91 ATT"},  {92,42,"92 DEC"},  {93,43,"93 SUS"}, {94,44,"94 REL"},  {95,45,"95 KEYF"} } },
+        { "MIDI",    { {11,255,"11 CH"},  {12,255,"12 PC"},  {13,255,"13 AT"}, {14,255,"14 BND"}, {15,255,"15 MOD"},
+                       {16,255,"16 PRT"}, {17,255,"17 HLD"}, {18,255,"18 VOL"}, {21,255,"21 OMNI"}, {22,255,"22 SEND"},
+                       {23,255,"23 DYN"}, {24,255,"24 LOC"}, {25,255,"25 ACT"}, {26,255,"26 SYX"} } }
+    }};
+
+    const float mapX = 1074.0f;
+    const float colW = 62.0f;
+    for (int ci = 0; ci < 10; ++ci) {
+        const int tier = ci / 5;
+        const int col = ci % 5;
+        const float cx = mapX + float(col) * colW;
+        const float topY = (tier == 0) ? 232.0f : 324.0f;
+        const auto& entries = cols[size_t(ci)].entries;
+        const bool splitTwoSubCols = (ci == 9); // 14 MIDI items fit cleanly in 2 sub-columns of 7 rows
+        for (size_t ri = 0; ri < entries.size(); ++ri) {
+            const auto [code, pid, lbl] = entries[ri];
+            if (splitTwoSubCols) {
+                const int subCol = int(ri) / 7;
+                const int subRow = int(ri) % 7;
+                editCells_.push_back({ code, pid, lbl,
+                    { cx + float(subCol) * 31.0f, topY + float(subRow) * 8.6f, 30.5f, 8.2f } });
+                continue;
+            }
+            editCells_.push_back({ code, pid, lbl,
+                { cx, topY + float(ri) * 9.5f, colW - 2.0f, 9.0f } });
         }
     }
-    return any;
+}
+
+void OpenJX8PEditor::layoutStageChildren() {
+    const int stageH = pg800Expanded_ ? kExpandedH : kCollapsedH;
+    stage_.setBounds(0, 0, kLogicalW, stageH);
+
+    // ---- 1) Unified 34 px Top Studio Utility Bar ----
+    bankBox_.setBounds(118, 5, 146, 24);
+    prevPatchBtn_.setBounds(268, 5, 24, 24);
+    patchBannerBtn_.setBounds(294, 5, 198, 24);
+    nextPatchBtn_.setBounds(494, 5, 24, 24);
+    statusPillRect_ = { 526, 5, 126, 24 };
+
+    loadRomBtn_.setBounds(696, 5, 72, 24);
+    importSyxBtn_.setBounds(772, 5, 82, 24);
+    saveSyxBtn_.setBounds(858, 5, 70, 24);
+    abABtn_.setBounds(936, 5, 24, 24);
+    abBBtn_.setBounds(962, 5, 24, 24);
+    abCopyBtn_.setBounds(988, 5, 36, 24);
+    undoBtn_.setBounds(1032, 5, 44, 24);
+    redoBtn_.setBounds(1078, 5, 44, 24);
+    pg800ToggleBtn_.setBounds(1130, 5, 86, 24);
+    settingsBtn_.setBounds(1222, 5, 68, 24);
+    panicBtn_.setBounds(1296, 5, 56, 24);
+    topMeterRect_ = { 1360, 6, 70, 22 };
+
+    // ---- 2) Center Flush Smoked-Black 16-Char NEC FIP16A5 VFD ----
+    vfd_.setBounds(584, 112, 392, 68);
+
+    // ---- 3) Left-Cheek Hardware Sliders & Switches ----
+    volSlider_->setBounds(20, 178, 44, 130);
+    atSlider_->setBounds(66, 178, 44, 130);
+    editSlider_->setBounds(112, 178, 44, 130);
+
+    bendRangeSw_->setBounds(20, 352, 46, 94);
+    portaSlider_->setBounds(70, 352, 40, 94);
+    portaOnSw_->setBounds(114, 378, 46, 62);
+
+    // ---- 4) Lower-Left JX-8P Performance Wheel Bay ----
+    wheelBay_.setBounds(14, 474, 148, 208);
+
+    // ---- 5) 61-Key Keybed over Dark Black Dust Felt ----
+    keyboard_.setBounds(178, 460, 1212, 228);
+
+    // ---- 6) Collapsible Authentic May 1985 Roland PG-800 Deck ----
+    pg800_.setBounds(0, kCollapsedH, kLogicalW, kExpandedH - kCollapsedH);
+
+    // Apply uniform scale transform to stage_ so resizing never letterboxes or distorts proportions.
+    const float sx = float(getWidth()) / float(kLogicalW);
+    const float sy = float(getHeight()) / float(stageH);
+    const float scale = std::min(sx, sy);
+    stage_.setTransform(juce::AffineTransform::scale(scale));
+
+    // Layout modal overlays cleanly inside the scaled window bounds.
+    if (patchBrowser_ != nullptr && patchBrowser_->isVisible()) {
+        patchBrowser_->setBounds(getLocalBounds().reduced(24, 38));
+    }
+    if (settingsDialog_ != nullptr && settingsDialog_->isVisible()) {
+        const auto area = getLocalBounds().reduced(40, 42);
+        const int dw = std::min(740, area.getWidth());
+        const int dh = std::min(440, area.getHeight());
+        settingsDialog_->setBounds(area.withSizeKeepingCentre(dw, dh));
+    }
+}
+
+void OpenJX8PEditor::resized() {
+    layoutStageChildren();
+    // Save collapsed dimensions only (never persist expanded PG-800 height as savedEditorH_).
+    const int w = getWidth();
+    const int collapsedH = int(std::lround(double(w) * double(kCollapsedH) / double(kLogicalW)));
+    proc_.setSavedEditorSize(w, collapsedH);
+}
+
+void OpenJX8PEditor::rebuildStaticBgIfNeeded(double scaleFactor) {
+    const double quantScale = std::clamp(std::round(scaleFactor * 100.0) / 100.0, 1.0, 3.0);
+    if (staticBg_.isValid() && std::abs(staticBgScale_ - quantScale) < 1e-4) return;
+
+    const int imgW = int(std::ceil(double(kLogicalW) * quantScale));
+    const int imgH = int(std::ceil(double(kCollapsedH) * quantScale));
+    staticBg_ = juce::Image(juce::Image::ARGB, imgW, imgH, true);
+    staticBgScale_ = quantScale;
+
+    juce::Graphics g(staticBg_);
+    g.addTransform(juce::AffineTransform::scale(float(quantScale)));
+
+    using namespace jx8p_ui;
+    const auto& grain = look_.pewterGrainTile();
+
+    // ---- 1) Folded Satin Metallic Warm Taupe-Bronze / Gunmetal-Pewter Steel Chassis ----
+    // Left sloped pewter cheek (x = 0..176)
+    JX8PLook::drawPewterPanel(g, { 0.0f, float(kTopBarH), 176.0f, float(kCollapsedH - kTopBarH) }, grain, 0.0f, true);
+    // Right sloped pewter cheek (x = 1392..1440)
+    JX8PLook::drawPewterPanel(g, { 1392.0f, float(kTopBarH), 48.0f, float(kCollapsedH - kTopBarH) }, grain, 0.0f, true);
+    // Center upper deck (x = 176..1392, y = 34..212): clean satin pewter expanse and PG-800 magnetic bay.
+    JX8PLook::drawPewterPanel(g, { 176.0f, float(kTopBarH), 1216.0f, 178.0f }, grain, 0.0f, false);
+    // Lower pewter overhang lip above the 61-key keybed (y = 392..460)
+    JX8PLook::drawPewterPanel(g, { 176.0f, 392.0f, 1216.0f, 68.0f }, grain, 0.0f, false);
+    // Bottom steel keybed front rail (y = 688..700)
+    JX8PLook::drawPewterPanel(g, { 176.0f, 688.0f, 1216.0f, 12.0f }, grain, 0.0f, true);
+
+    // Shadowed bevel underneath the pewter overhang lip directly above the black dust felt
+    g.setColour(juce::Colour(0x28fff8f0));
+    g.fillRect(176.0f, 393.0f, 1216.0f, 1.5f);
+    juce::ColourGradient lipGrad(juce::Colour(0x00000000), 176.0f, 434.0f,
+                                 juce::Colour(0x88000000), 176.0f, 460.0f, false);
+    g.setGradientFill(lipGrad);
+    g.fillRect(176.0f, 434.0f, 1216.0f, 26.0f);
+
+    // Authentic vertical panel seam grooves separating sloped pewter cheeks from center body (NO hex screws!)
+    JX8PLook::drawVerticalSeam(g, 176.0f, float(kTopBarH), float(kCollapsedH));
+    JX8PLook::drawVerticalSeam(g, 1392.0f, float(kTopBarH), float(kCollapsedH));
+    JX8PLook::drawHorizontalSeam(g, 0.0f, 176.0f, 466.0f, true);
+
+    // ---- 2) Subtle Rear-Panel Jack Locator Legends Along Top Rim (sm_002) ----
+    g.setColour(Palette::kSilverInk.withAlpha(0.54f));
+    g.setFont(look_.condensedBold(8.0f).withExtraKerningFactor(0.08f));
+    struct RearLegend { float x; const char* text; };
+    static constexpr RearLegend kRear[] = {
+        { 196.0f, "OUTPUT  STEREO / MONO" },
+        { 358.0f, "LEVEL  H / M / L" },
+        { 488.0f, "PHONES" },
+        { 572.0f, "HOLD PEDAL" },
+        { 684.0f, "MIDI  IN / OUT / THRU" },
+        { 864.0f, "PROTECT  ON / OFF" },
+        { 1036.0f, "PG-800" },
+        { 1268.0f, "POWER" }
+    };
+    for (const auto& rl : kRear) {
+        g.drawText(rl.text, rl.x, float(kTopBarH) + 5.0f, 140.0f, 11.0f, juce::Justification::centredLeft, false);
+        g.fillRect(rl.x, float(kTopBarH) + 2.0f, 12.0f, 1.2f);
+    }
+
+    // ---- 3) Top-Left Authentic 1985 Roland JX-8P Branding (clean uncluttered right pewter deck!) ----
+    JX8PLook::drawRolandJx8pEmblem(g, { 200.0f, 64.0f, 286.0f, 120.0f }, look_);
+
+    // Subtle folded-metal horizon catch-light running horizontally across the sloped upper deck
+    juce::ColourGradient foldBand(juce::Colour(0x16fff8f0), 176.0f, 44.0f,
+                                  juce::Colour(0x00ffffff), 176.0f, 88.0f, false);
+    g.setGradientFill(foldBand);
+    g.fillRect(176.0f, 44.0f, 1216.0f, 44.0f);
+
+    // ---- 4) Left-Cheek Silkscreen Labels (MEMORY CARTRIDGE, VOLUME, AFTER TOUCH, EDIT, BEND RANGE, PORTAMENTO) ----
+    g.setColour(Palette::kSilverInk.withAlpha(0.92f));
+    g.setFont(look_.condensedBold(10.0f).withExtraKerningFactor(0.08f));
+    g.drawText("MEMORY CARTRIDGE", 14.0f, 64.0f, 148.0f, 14.0f, juce::Justification::centred, false);
+
+    g.setFont(look_.condensedBold(9.5f).withExtraKerningFactor(0.06f));
+    g.drawText("VOLUME", 18.0f, 160.0f, 48.0f, 13.0f, juce::Justification::centred, false);
+    g.drawText("AFTER", 64.0f, 150.0f, 48.0f, 12.0f, juce::Justification::centred, false);
+    g.drawText("TOUCH", 64.0f, 161.0f, 48.0f, 12.0f, juce::Justification::centred, false);
+    g.drawText("EDIT", 110.0f, 160.0f, 48.0f, 13.0f, juce::Justification::centred, false);
+
+    // "10 .. 5 .. 0" shared calibration numerals beside the 3 left-cheek sliders
+    g.setFont(look_.monoMedium(8.2f));
+    g.setColour(Palette::kSilverInk.withAlpha(0.68f));
+    g.drawText("10", 3.0f, 182.0f, 16.0f, 10.0f, juce::Justification::centredRight, false);
+    g.drawText("5",  3.0f, 238.0f, 16.0f, 10.0f, juce::Justification::centredRight, false);
+    g.drawText("0",  3.0f, 294.0f, 16.0f, 10.0f, juce::Justification::centredRight, false);
+
+    g.setColour(Palette::kSilverInk.withAlpha(0.92f));
+    g.setFont(look_.condensedBold(9.2f).withExtraKerningFactor(0.05f));
+    g.drawText("BEND", 14.0f, 326.0f, 48.0f, 11.0f, juce::Justification::centred, false);
+    g.drawText("RANGE", 14.0f, 336.0f, 48.0f, 11.0f, juce::Justification::centred, false);
+    g.drawText("PORTAMENTO", 64.0f, 336.0f, 92.0f, 11.0f, juce::Justification::centred, false);
+
+    // ---- 5) Single-Band Flat Tactile Membrane Fascia (#373A3F, y = 212..392) ----
+    const juce::Rectangle<float> mem(177.5f, 212.0f, 1213.0f, 180.0f);
+    juce::ColourGradient memGrad(Palette::kMembraneTop, mem.getX(), mem.getY(),
+                                 Palette::kMembraneBot, mem.getX(), mem.getBottom(), false);
+    g.setGradientFill(memGrad);
+    g.fillRect(mem);
+
+    // Authentic silver-white top & bottom membrane fascia hairlines
+    g.setColour(Palette::kMembraneRule);
+    g.fillRect(mem.getX(), mem.getY(), mem.getWidth(), 1.6f);
+    g.fillRect(mem.getX(), mem.getBottom() - 1.4f, mem.getWidth(), 1.4f);
+
+    // Membrane section headers & rules
+    g.setColour(Palette::kSilverInk.withAlpha(0.90f));
+    g.setFont(look_.condensedBold(9.5f).withExtraKerningFactor(0.08f));
+    g.drawText("WRITE", 184.0f, 224.0f, 42.0f, 12.0f, juce::Justification::centred, false);
+    g.drawText("COPY",  230.0f, 224.0f, 92.0f, 12.0f, juce::Justification::centred, false);
+
+    // Cerulean-blue EDIT rule & caption
+    g.setColour(Palette::kCeruleanInk);
+    g.fillRect(184.0f, 290.0f, 138.0f, 1.5f);
+    g.drawText("EDIT", 184.0f, 279.0f, 138.0f, 11.0f, juce::Justification::centred, false);
+
+    g.setColour(Palette::kSilverInk.withAlpha(0.90f));
+    g.drawText("KEY MODE",    334.0f, 217.0f, 116.0f, 11.0f, juce::Justification::centred, false);
+    g.drawText("AFTER TOUCH", 334.0f, 282.0f, 116.0f, 11.0f, juce::Justification::centred, false);
+    g.drawText("BANK",        460.0f, 224.0f, 116.0f, 11.0f, juce::Justification::centred, false);
+    g.drawText("PATCH CHAIN", 460.0f, 289.0f, 116.0f, 11.0f, juce::Justification::centred, false);
+    g.setFont(look_.condensedBold(8.5f));
+    g.drawText("RESET",       500.0f, 344.0f, 76.0f, 11.0f, juce::Justification::centred, false);
+
+    // TONE 1-32 header + cerulean PARAMETER NUMBER bar strictly under pads 1..9!
+    g.setFont(look_.condensedBold(10.0f).withExtraKerningFactor(0.10f));
+    g.drawText("TONE", 586.0f, 223.0f, 477.0f, 12.0f, juce::Justification::centred, false);
+    g.setColour(Palette::kCeruleanInk);
+    g.fillRect(586.0f, 286.0f, 267.0f, 1.8f); // Strictly under pads 1..9 (cols 0..8 -> 9*30 - 3 = 267 px)
+    g.setFont(look_.condensedBold(9.0f).withExtraKerningFactor(0.09f));
+    g.drawText("PARAMETER NUMBER", 586.0f, 288.0f, 267.0f, 12.0f, juce::Justification::centred, false);
+
+    // Vertical hairline separating TONE 1..32 from the 59-entry printed EDIT MAP
+    g.setColour(Palette::kMembraneRule.withAlpha(0.45f));
+    g.fillRect(1068.0f, 218.0f, 1.0f, 168.0f);
+
+    // ---- 6) Far-Right Printed 59-Entry EDIT MAP (sm_017.jpg) ----
+    static constexpr const char* kColTitles[10] = {
+        "DCO-1", "DCO-2", "DCO MOD", "MIXER", "VCF",
+        "VCA/CH", "LFO", "ENV-1", "ENV-2", "MIDI"
+    };
+    const float mapX = 1074.0f;
+    const float colW = 62.0f;
+    g.setColour(Palette::kMembraneRule.withAlpha(0.14f));
+    for (int col = 1; col < 5; ++col) {
+        g.fillRect(mapX + float(col) * colW - 3.0f, 220.0f, 0.8f, 164.0f);
+    }
+    g.fillRect(mapX, 307.0f, colW * 5.0f - 4.0f, 0.8f);
+    g.setFont(look_.condensedBold(8.6f).withExtraKerningFactor(0.05f));
+    for (int ci = 0; ci < 10; ++ci) {
+        const int tier = ci / 5;
+        const int col = ci % 5;
+        const float cx = mapX + float(col) * colW;
+        const float hy = (tier == 0) ? 220.0f : 312.0f;
+        g.setColour(ci == 9 ? Palette::kCeruleanInk : Palette::kSilverInk);
+        g.drawText(kColTitles[ci], juce::Rectangle<float>(cx, hy, colW - 2.0f, 10.5f),
+                   juce::Justification::centredLeft, false);
+        g.setColour(Palette::kMembraneRule.withAlpha(0.32f));
+        g.fillRect(cx, hy + 10.5f, colW - 4.0f, 0.8f);
+    }
+
+    g.setFont(look_.monoMedium(7.6f));
+    for (const auto& cell : editCells_) {
+        g.setColour(cell.paramIndex == 255 ? Palette::kCeruleanInk.withAlpha(0.86f)
+                                           : Palette::kEditMapInk.withAlpha(0.92f));
+        g.drawText(cell.label, cell.rect, juce::Justification::centredLeft, false);
+    }
+}
+
+void OpenJX8PEditor::paintTopBar(juce::Graphics& g) const {
+    using namespace jx8p_ui;
+    const juce::Rectangle<float> bar(0.0f, 0.0f, float(kLogicalW), float(kTopBarH));
+    g.setColour(Palette::kTopBarBg);
+    g.fillRect(bar);
+    g.setColour(Palette::kTopBarBorder);
+    g.fillRect(0.0f, float(kTopBarH) - 1.0f, float(kLogicalW), 1.0f);
+
+    // Compact OpenAM-JX8P left badge with emerald power indicator dot
+    g.setColour(Palette::kVfdEmerald);
+    g.fillEllipse(10.0f, float(kTopBarH) * 0.5f - 3.0f, 6.0f, 6.0f);
+    g.setColour(Palette::kTopBarInk);
+    g.setFont(look_.displayBold(13.5f).withExtraKerningFactor(0.03f));
+    g.drawText("OpenAM-JX8P", 21, 0, 96, kTopBarH, juce::Justification::centredLeft, false);
+
+    // Engine Status Pill (Standalone 632 Presets vs v2.1 Dual-CPU)
+    const auto sp = statusPillRect_.toFloat();
+    g.setColour(lastSnap_.romLoaded ? juce::Colour(0xff14392b) : juce::Colour(0xff23211e));
+    g.fillRoundedRectangle(sp, 3.0f);
+    g.setColour(lastSnap_.romLoaded ? Palette::kVfdEmerald.withAlpha(0.75f) : Palette::kPewterHi.withAlpha(0.65f));
+    g.drawRoundedRectangle(sp, 3.0f, 0.9f);
+    g.setColour(lastSnap_.romLoaded ? Palette::kVfdCore : Palette::kSilverInk);
+    g.setFont(look_.monoMedium(9.5f));
+    g.drawText(lastSnap_.romLoaded ? "v2.1 DUAL-CPU" : "STANDALONE 632", sp, juce::Justification::centred, false);
+
+    // Compact stereo L/R output meter
+    const auto mr = topMeterRect_.toFloat();
+    g.setColour(juce::Colour(0xff0b0c0d));
+    g.fillRoundedRectangle(mr, 2.5f);
+    g.setColour(Palette::kTopBarBorder);
+    g.drawRoundedRectangle(mr, 2.5f, 0.9f);
+    auto drawCh = [&](float y, float pk) {
+        const float w = (mr.getWidth() - 8.0f) * std::clamp(pk, 0.0f, 1.0f);
+        const juce::Colour col = (pk >= 0.98f) ? Palette::kVermilion
+                               : (pk >= 0.78f) ? Palette::kYellowPad : Palette::kVfdEmerald;
+        g.setColour(col);
+        g.fillRoundedRectangle(mr.getX() + 4.0f, y, w, 5.0f, 1.0f);
+    };
+    drawCh(mr.getY() + 4.5f, lastSnap_.peakL);
+    drawCh(mr.getY() + 12.5f, lastSnap_.peakR);
+    // Subtle studio LED meter segment notches
+    g.setColour(juce::Colour(0x880b0c0d));
+    for (int seg = 1; seg < 10; ++seg) {
+        const float sx = mr.getX() + 4.0f + (mr.getWidth() - 8.0f) * (float(seg) / 10.0f);
+        g.fillRect(sx, mr.getY() + 3.0f, 1.0f, mr.getHeight() - 6.0f);
+    }
+}
+
+void OpenJX8PEditor::paintDynamicMembrane(juce::Graphics& g) const {
+    using namespace jx8p_ui;
+
+    // 1) Left-Cheek Recessed MEMORY CARTRIDGE (M-16C) Slot
+    const auto cs = cartSlotRect_;
+    g.setColour(Palette::kSeamDark);
+    g.fillRoundedRectangle(cs, 3.0f);
+    g.setColour(cartSlotHovered_ ? Palette::kVfdEmerald.withAlpha(0.75f) : Palette::kTroughRim.withAlpha(0.55f));
+    g.drawRoundedRectangle(cs, 3.0f, 1.0f);
+    if (lastSnap_.cartridgeInserted) {
+        const auto cart = cs.reduced(4.0f, 5.0f);
+        juce::ColourGradient cg(juce::Colour(0xff2c2e33), cart.getX(), cart.getY(),
+                                juce::Colour(0xff141619), cart.getX(), cart.getBottom(), false);
+        g.setGradientFill(cg);
+        g.fillRoundedRectangle(cart, 2.0f);
+        g.setColour(Palette::kSilverInk.withAlpha(0.82f));
+        g.setFont(look_.condensedBold(9.5f).withExtraKerningFactor(0.10f));
+        g.drawText("M-16C", cart, juce::Justification::centred, false);
+        g.setColour(Palette::kVermilion);
+        g.fillRect(cart.getX() + 6.0f, cart.getY() + 3.0f, 14.0f, 2.0f);
+    }
+    if (!lastSnap_.cartridgeInserted) {
+        g.setColour(Palette::kTopBarMuted.withAlpha(0.65f));
+        g.setFont(look_.monoMedium(8.5f));
+        g.drawText("EMPTY SLOT", cs, juce::Justification::centred, false);
+    }
+
+    // 2) All 56 Membrane Pads + ONLY the 6 authentic hardware red slit LEDs!
+    const bool ledState[6] = {
+        lastSnap_.leds.poly,
+        lastSnap_.leds.unison,
+        lastSnap_.leds.solo,
+        lastSnap_.leds.atVibrato,
+        lastSnap_.leds.atBrilliance,
+        lastSnap_.leds.atVolume
+    };
+
+    for (size_t i = 0; i < pads_.size(); ++i) {
+        const auto& p = pads_[i];
+        bool activeRing = false;
+        const int bid = static_cast<int>(p.button);
+        if (bid >= 0 && bid < 32 && bid == int(lastSnap_.activeToneNum)) activeRing = true;
+        if (p.button == jx8p::JX8PBoard::Button::Cartridge && lastSnap_.activeBank == 0) activeRing = true;
+        if (p.button == jx8p::JX8PBoard::Button::Internal && lastSnap_.activeBank == 1) activeRing = true;
+        if (p.button == jx8p::JX8PBoard::Button::Preset && (lastSnap_.activeBank == 2 || lastSnap_.activeBank == 3))
+            activeRing = true;
+        if (p.button == jx8p::JX8PBoard::Button::Edit && lastSnap_.editMode == 7) activeRing = true;
+
+        JX8PLook::drawMembranePad(g, p.rect, p.fill, p.ink, p.line1, p.line2, p.cornerGlyph, look_,
+                                  int(i) == pressedPadIdx_, activeRing, int(i) == hoveredPadIdx_);
+
+        // ONLY the 6 authentic GL 5HD5 hardware red slit LEDs directly above the 6 golden-yellow pads!
+        if (p.hasRedSlitLed && p.ledIndex >= 0 && p.ledIndex < 6) {
+            const juce::Rectangle<float> slit(p.rect.getCentreX() - 6.0f, p.rect.getY() - 8.5f, 12.0f, 3.8f);
+            JX8PLook::drawRedSlitLed(g, slit, ledState[p.ledIndex]);
+        }
+    }
+
+    // 3) Hover / Active highlight on clickable 59-entry EDIT MAP cells
+    for (size_t i = 0; i < editCells_.size(); ++i) {
+        const auto& cell = editCells_[i];
+        const bool isActive = (lastSnap_.editMode == 7 && cell.paramIndex == lastSnap_.editParamIndex);
+        const bool isHover = (int(i) == hoveredEditCellIdx_);
+        if (!isActive && !isHover) continue;
+        g.setColour(isActive ? Palette::kVfdEmerald.withAlpha(0.28f) : juce::Colour(0x28ffffff));
+        g.fillRoundedRectangle(cell.rect.expanded(1.0f, 0.5f), 1.5f);
+        g.setColour(isActive ? Palette::kVfdCore : Palette::kSilverInk);
+        g.setFont(look_.monoMedium(7.6f));
+        g.drawText(cell.label, cell.rect, juce::Justification::centredLeft, false);
+    }
+
+    // 4) Optional unobtrusive status toast on the clean upper-right pewter deck (only when non-empty)
+    if (lastSnap_.statusToast.isNotEmpty()) {
+        const juce::Rectangle<float> toast(1012.0f, 162.0f, 352.0f, 24.0f);
+        g.setColour(juce::Colour(0xdc141917));
+        g.fillRoundedRectangle(toast, 3.0f);
+        g.setColour(Palette::kVfdEmerald.withAlpha(0.65f));
+        g.drawRoundedRectangle(toast, 3.0f, 0.9f);
+        g.setColour(Palette::kVfdCore);
+        g.setFont(look_.monoMedium(10.0f));
+        g.drawFittedText(lastSnap_.statusToast, toast.reduced(8.0f, 2.0f).toNearestInt(),
+                         juce::Justification::centredLeft, 1);
+    }
+}
+
+void OpenJX8PEditor::paintStage(juce::Graphics& g) {
+    const double physScale = g.getInternalContext().getPhysicalPixelScaleFactor();
+    rebuildStaticBgIfNeeded(physScale);
+    if (staticBg_.isValid()) {
+        g.drawImage(staticBg_, juce::Rectangle<float>(0.0f, 0.0f, float(kLogicalW), float(kCollapsedH)));
+    }
+    paintTopBar(g);
+    paintDynamicMembrane(g);
+}
+
+void OpenJX8PEditor::paint(juce::Graphics& g) {
+    g.fillAll(jx8p_ui::Palette::kTopBarBg);
+}
+
+void OpenJX8PEditor::paintOverChildren(juce::Graphics& g) {
+    if (!dragHover_) return;
+    const auto b = getLocalBounds().toFloat().reduced(8.0f);
+    g.setColour(juce::Colour(0xba0e1714));
+    g.fillRoundedRectangle(b, 8.0f);
+    g.setColour(jx8p_ui::Palette::kVfdEmerald);
+    g.drawRoundedRectangle(b, 8.0f, 2.5f);
+    g.setColour(jx8p_ui::Palette::kVfdCore);
+    g.setFont(look_.displayBold(22.0f));
+    g.drawText("DROP .SYX / .MID / .JX8PPATCH / v2.1 EPROMs TO LOAD",
+               b, juce::Justification::centred, false);
+}
+
+void OpenJX8PEditor::stageMouseDown(const juce::MouseEvent& e) {
+    if (jx8p_ui::isMenuTrigger(e)) return;
+    const auto pt = e.position;
+
+    if (cartSlotRect_.contains(pt)) {
+        proc_.selectBankAndSlot("cartridge", 0);
+        refreshFromProcessorNow();
+        return;
+    }
+
+    for (size_t i = 0; i < pads_.size(); ++i) {
+        if (!pads_[i].rect.contains(pt)) continue;
+        pressedPadIdx_ = int(i);
+        proc_.pressButton(pads_[i].button, true);
+        stage_.repaint(pads_[i].rect.expanded(4.0f, 12.0f).toNearestInt());
+        refreshFromProcessorNow();
+        return;
+    }
+
+    for (size_t i = 0; i < editCells_.size(); ++i) {
+        if (!editCells_[i].rect.contains(pt)) continue;
+        if (editCells_[i].paramIndex < 48) {
+            proc_.selectEditMapParam(editCells_[i].paramIndex);
+            refreshFromProcessorNow();
+            return;
+        }
+        if (editCells_[i].paramIndex == 250) {
+            setPg800Expanded(true);
+            return;
+        }
+        if (editCells_[i].paramIndex == 255) {
+            toggleSettingsOverlay(true);
+            return;
+        }
+    }
+}
+
+void OpenJX8PEditor::stageMouseUp(const juce::MouseEvent&) {
+    if (pressedPadIdx_ < 0 || size_t(pressedPadIdx_) >= pads_.size()) return;
+    const int idx = pressedPadIdx_;
+    pressedPadIdx_ = -1;
+    proc_.pressButton(pads_[size_t(idx)].button, false);
+    stage_.repaint(pads_[size_t(idx)].rect.expanded(4.0f, 12.0f).toNearestInt());
+}
+
+void OpenJX8PEditor::stageMouseMove(const juce::MouseEvent& e) {
+    const auto pt = e.position;
+    const bool nextCart = cartSlotRect_.contains(pt);
+    int nextPad = -1;
+    for (size_t i = 0; i < pads_.size(); ++i) {
+        if (pads_[i].rect.contains(pt)) {
+            nextPad = int(i);
+            break;
+        }
+    }
+    int nextCell = -1;
+    for (size_t i = 0; i < editCells_.size(); ++i) {
+        if (editCells_[i].rect.contains(pt)) {
+            nextCell = int(i);
+            break;
+        }
+    }
+    // Hover-transition repaint gating: zero repaints while mouse moves within the same region!
+    if (nextCart == cartSlotHovered_ && nextPad == hoveredPadIdx_ && nextCell == hoveredEditCellIdx_) return;
+    cartSlotHovered_ = nextCart;
+    hoveredPadIdx_ = nextPad;
+    hoveredEditCellIdx_ = nextCell;
+    ++hoverRepaints_;
+    stage_.repaint();
+}
+
+void OpenJX8PEditor::stageMouseExit(const juce::MouseEvent&) {
+    if (!cartSlotHovered_ && hoveredPadIdx_ < 0 && hoveredEditCellIdx_ < 0) return;
+    cartSlotHovered_ = false;
+    hoveredPadIdx_ = -1;
+    hoveredEditCellIdx_ = -1;
+    ++hoverRepaints_;
+    stage_.repaint();
+}
+
+void OpenJX8PEditor::syncUiFromSnapshot(const JX8PUiSnapshot& snap) {
+    vfd_.setState(snap.vfdChars, snap.vfdBlink, snap.vfdCursorCol, snap.vfdCursorBlink);
+
+    if (volSlider_ != nullptr) {
+        const float mv = std::clamp(proc_.midiCc().valueFor("master_volume") / 1.5f, 0.0f, 1.0f);
+        volSlider_->setNormValueFromHost(mv);
+    }
+    if (atSlider_ != nullptr) atSlider_->setNormValueFromHost(snap.aftertouch);
+    if (editSlider_ != nullptr) editSlider_->setNormValueFromHost(snap.editSlider);
+    if (bendRangeSw_ != nullptr) bendRangeSw_->setNormValueFromHost(float(snap.bendRangeIdx) / 3.0f);
+    if (portaSlider_ != nullptr) portaSlider_->setNormValueFromHost(snap.portaTime);
+    if (portaOnSw_ != nullptr) portaOnSw_->setNormValueFromHost(snap.portaOn ? 1.0f : 0.0f);
+
+    wheelBay_.setFromHost(snap.pitchBend, snap.modWheel, snap.modPush);
+    keyboard_.setActiveNotes(snap.activeNotes);
+    if (pg800Expanded_) pg800_.syncFromSnapshot(snap);
+
+    const char bankPrefix = (snap.activeBank == 0) ? 'C' : (snap.activeBank == 1 ? 'I' : 'P');
+    const juce::String banner = juce::String(snap.patchDirty ? "* " : "")
+        + "[" + juce::String::charToString(bankPrefix) + juce::String::formatted("%02d", int(snap.activeToneNum) + 1) + "] "
+        + (snap.activeProgramName.isEmpty() ? juce::String("INIT TONE") : snap.activeProgramName);
+    if (patchBannerBtn_.getButtonText() != banner) patchBannerBtn_.setButtonText(banner);
+
+    const auto& banks = proc_.patchManager().banks();
+    for (size_t i = 0; i < banks.size(); ++i) {
+        if (banks[i].id == snap.activeBankId && bankBox_.getSelectedId() != int(i) + 1) {
+            bankBox_.setSelectedId(int(i) + 1, juce::dontSendNotification);
+            break;
+        }
+    }
+
+    const int abSlot = proc_.abActiveSlot();
+    abABtn_.setColour(juce::TextButton::buttonColourId,
+                      abSlot == 0 ? juce::Colour(0xff195341) : jx8p_ui::Palette::kTopBarSurface);
+    abBBtn_.setColour(juce::TextButton::buttonColourId,
+                      abSlot == 1 ? juce::Colour(0xff195341) : jx8p_ui::Palette::kTopBarSurface);
+    abCopyBtn_.setButtonText(abSlot == 0 ? "A>B" : "B>A");
+    undoBtn_.setEnabled(proc_.canUndo());
+    redoBtn_.setEnabled(proc_.canRedo());
+
+    const bool visualChanged =
+        (lastSnap_.romLoaded != snap.romLoaded)
+        || (lastSnap_.activeBank != snap.activeBank)
+        || (lastSnap_.activeToneNum != snap.activeToneNum)
+        || (lastSnap_.editMode != snap.editMode)
+        || (lastSnap_.editParamIndex != snap.editParamIndex)
+        || (lastSnap_.cartridgeInserted != snap.cartridgeInserted)
+        || (lastSnap_.leds.poly != snap.leds.poly)
+        || (lastSnap_.leds.unison != snap.leds.unison)
+        || (lastSnap_.leds.solo != snap.leds.solo)
+        || (lastSnap_.leds.atVibrato != snap.leds.atVibrato)
+        || (lastSnap_.leds.atBrilliance != snap.leds.atBrilliance)
+        || (lastSnap_.leds.atVolume != snap.leds.atVolume)
+        || (lastSnap_.statusToast != snap.statusToast);
+    const bool meterChanged = std::abs(lastSnap_.peakL - snap.peakL) > 0.008f
+                           || std::abs(lastSnap_.peakR - snap.peakR) > 0.008f;
+
+    lastSnap_ = snap;
+    if (visualChanged) stage_.repaint();
+    if (!visualChanged && meterChanged) stage_.repaint(topMeterRect_);
+}
+
+void OpenJX8PEditor::refreshFromProcessorNow() {
+    syncUiFromSnapshot(proc_.getUiSnapshot());
+}
+
+void OpenJX8PEditor::timerCallback() {
+    ++blinkTick_;
+    vfd_.setBlinkPhase(((blinkTick_ / 10u) & 1u) == 0u);
+    syncUiFromSnapshot(proc_.getUiSnapshot());
+}
+
+bool OpenJX8PEditor::isInterestedInFileDrag(const juce::StringArray& files) {
+    const auto plan = classifyDroppedFiles(files);
+    return !plan.romFiles.empty() || !plan.patchFiles.empty();
+}
+
+void OpenJX8PEditor::fileDragEnter(const juce::StringArray& files, int, int) {
+    if (!isInterestedInFileDrag(files)) return;
+    dragHover_ = true;
+    repaint();
+}
+
+void OpenJX8PEditor::fileDragExit(const juce::StringArray&) {
+    if (!dragHover_) return;
+    dragHover_ = false;
+    repaint();
+}
+
+void OpenJX8PEditor::filesDropped(const juce::StringArray& files, int, int) {
+    dragHover_ = false;
+    repaint();
+    const auto plan = classifyDroppedFiles(files);
+    // Load ROM bundles first so subsequent .syx files target dual-CPU hardware when both are dropped.
+    for (const auto& rf : plan.romFiles) proc_.loadRomFromFile(rf);
+    for (const auto& pf : plan.patchFiles) proc_.importPatchFile(pf);
+    populateBankSelector();
+    refreshFromProcessorNow();
+}
+
+void OpenJX8PEditor::toggleBrowserOverlay(bool show) {
+    if (!show) {
+        if (patchBrowser_ != nullptr) patchBrowser_->setVisible(false);
+        return;
+    }
+    if (settingsDialog_ != nullptr) settingsDialog_->setVisible(false);
+    if (patchBrowser_ == nullptr) {
+        suite::PatchBrowserComponent::Callbacks cb;
+        cb.onLoadPatch = [this](const suite::PatchRecord& rec) {
+            proc_.loadPatchRecord(rec);
+            refreshFromProcessorNow();
+        };
+        cb.onAutoAudition = [this]() {
+            proc_.triggerAuditionChord(true);
+            proc_.triggerAuditionChord(false);
+        };
+        cb.onSavePatch = [this](const juce::String& name, const juce::String& category) {
+            proc_.saveCurrentPatchToUserBank(name, category, "user_default");
+            populateBankSelector();
+            if (patchBrowser_ != nullptr) patchBrowser_->reload();
+        };
+        cb.onSavePatchAs = cb.onSavePatch;
+        cb.onRevertPatch = [this]() { proc_.revertToSavedPatch(); refreshFromProcessorNow(); };
+        cb.onInitPatch = [this]() { proc_.initPatch(); refreshFromProcessorNow(); };
+        cb.onMutatePatch = [this](float amt) { proc_.mutateCurrentPatch(amt); refreshFromProcessorNow(); };
+        cb.onCopyPatch = [this]() { proc_.copyPatchToClipboard(); };
+        cb.onPastePatch = [this]() { proc_.pastePatchFromClipboard(); refreshFromProcessorNow(); };
+        cb.onImportFiles = [this]() { openSysexImportChooser(); };
+        cb.onExportSyx = [this]() { openSysexExportChooser(); };
+        cb.onExportZip = [this]() { openPatchZipExportChooser(); };
+        cb.onCreateUserBank = [this](const juce::String& nm) {
+            proc_.createUserPatchBank(nm);
+            populateBankSelector();
+        };
+        cb.onRenameUserBank = [this](const juce::String& id, const juce::String& nm) {
+            proc_.renameUserPatchBank(id, nm);
+            populateBankSelector();
+        };
+        cb.onDuplicateUserBank = [this](const juce::String& id) {
+            proc_.duplicateUserPatchBank(id);
+            populateBankSelector();
+        };
+        cb.onDeleteUserBank = [this](const juce::String& id) {
+            proc_.deleteUserPatchBank(id);
+            populateBankSelector();
+        };
+        cb.onClose = [this]() {
+            if (patchBrowser_ != nullptr) patchBrowser_->setVisible(false);
+        };
+
+        patchBrowser_ = std::make_unique<suite::PatchBrowserComponent>(proc_.patchManager(), std::move(cb));
+        patchBrowser_->setLookAndFeel(&look_);
+        patchBrowser_->setTheme(suite::ToolbarTheme::forTheme(suite::UiTheme::DarkGraphite, jx8p_ui::Palette::kVfdEmerald));
+        addChildComponent(patchBrowser_.get());
+    }
+    patchBrowser_->reload();
+    patchBrowser_->setCurrentPatchUri(lastSnap_.activePatchUri, lastSnap_.patchDirty);
+    patchBrowser_->setVisible(true);
+    patchBrowser_->toFront(true);
+    layoutStageChildren();
+}
+
+void OpenJX8PEditor::toggleSettingsOverlay(bool show) {
+    if (!show) {
+        if (settingsDialog_ != nullptr) settingsDialog_->setLookAndFeel(nullptr);
+        settingsDialog_.reset();
+        return;
+    }
+    if (patchBrowser_ != nullptr) patchBrowser_->setVisible(false);
+
+    auto hwInfo = proc_.buildHardwareRomInfo();
+    hwInfo.onBrowseRom = [this]() { openRomChooser(); };
+    hwInfo.onBackupNvram = [this]() { openNvramBackupChooser(); };
+    hwInfo.onRestoreNvram = [this]() { openNvramRestoreChooser(); };
+
+    suite::ExtendedSettingsDialog::Callbacks cb;
+    cb.onSettingsChanged = [this](const suite::ExtendedSettings& next) {
+        proc_.applyExtendedSettings(next);
+        wheelBay_.setClassicBenderMode(next.useClassicBender);
+        wheelBay_.setScrollWheelEnabled(next.scrollWheelEnabled);
+        pg800_.setScrollWheelEnabled(next.scrollWheelEnabled);
+        for (auto* c : cheekControls_) c->setScrollWheelEnabled(next.scrollWheelEnabled);
+        refreshFromProcessorNow();
+    };
+    cb.onSaveDefaults = [this]() { proc_.getExtendedSettings().saveDefaults("OpenAM-JX8P"); };
+    cb.onSaveCcProfile = [this](const juce::File& f) { proc_.midiCc().saveProfile(f); };
+    cb.onLoadCcProfile = [this](const juce::File& f) { proc_.midiCc().loadProfile(f); };
+    cb.onClose = [this]() {
+        if (settingsDialog_ != nullptr) settingsDialog_->setLookAndFeel(nullptr);
+        settingsDialog_.reset();
+    };
+
+    settingsDialog_ = std::make_unique<suite::ExtendedSettingsDialog>(
+        proc_.getExtendedSettings(), &proc_.midiCc(), hwInfo, std::move(cb), "OpenAM-JX8P");
+    settingsDialog_->setLookAndFeel(&look_);
+    settingsDialog_->setTheme(suite::ToolbarTheme::forTheme(suite::UiTheme::DarkGraphite, jx8p_ui::Palette::kVfdEmerald));
+    addAndMakeVisible(settingsDialog_.get());
+    settingsDialog_->toFront(true);
+    layoutStageChildren();
+}
+
+// ---- SafePointer-Protected Async FileChoosers (Bug #5: zero raw-[this] UAFs!) ----
+void OpenJX8PEditor::openRomChooser() {
+    fileChooser_ = std::make_unique<juce::FileChooser>(
+        "Select Roland JX-8P v2.1 ROMs (jx8p21a.rom / jx8-21b.rom / .zip)",
+        juce::File::getSpecialLocation(juce::File::userDocumentsDirectory), "*.rom;*.bin;*.zip");
+    juce::Component::SafePointer<OpenJX8PEditor> safe(this);
+    fileChooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+        [safe](const juce::FileChooser& fc) {
+            if (safe == nullptr) return;
+            const auto f = fc.getResult();
+            if (!f.exists()) return;
+            safe->proc_.loadRomFromFile(f);
+            safe->populateBankSelector();
+            safe->refreshFromProcessorNow();
+        });
+}
+
+void OpenJX8PEditor::openSysexImportChooser() {
+    fileChooser_ = std::make_unique<juce::FileChooser>(
+        "Import Roland JX-8P SysEx / Patch (.syx, .mid, .jx8ppatch)",
+        juce::File::getSpecialLocation(juce::File::userDocumentsDirectory), "*.syx;*.mid;*.jx8ppatch;*.zip");
+    juce::Component::SafePointer<OpenJX8PEditor> safe(this);
+    fileChooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+        [safe](const juce::FileChooser& fc) {
+            if (safe == nullptr) return;
+            const auto f = fc.getResult();
+            if (!f.existsAsFile()) return;
+            safe->proc_.importPatchFile(f);
+            safe->populateBankSelector();
+            safe->refreshFromProcessorNow();
+        });
+}
+
+void OpenJX8PEditor::openSysexExportChooser() {
+    fileChooser_ = std::make_unique<juce::FileChooser>(
+        "Export Roland JX-8P APR SysEx Tone (.syx)",
+        juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("jx8p_tone.syx"), "*.syx");
+    juce::Component::SafePointer<OpenJX8PEditor> safe(this);
+    fileChooser_->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
+        [safe](const juce::FileChooser& fc) {
+            if (safe == nullptr) return;
+            const auto f = fc.getResult();
+            if (f == juce::File()) return;
+            safe->proc_.exportCurrentToneSysex(f);
+            safe->refreshFromProcessorNow();
+        });
+}
+
+void OpenJX8PEditor::openNvramBackupChooser() {
+    fileChooser_ = std::make_unique<juce::FileChooser>(
+        "Backup JX-8P Internal + M-16C NVRAM (.bin)",
+        juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("jx8p_nvram.bin"), "*.bin");
+    juce::Component::SafePointer<OpenJX8PEditor> safe(this);
+    fileChooser_->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
+        [safe](const juce::FileChooser& fc) {
+            if (safe == nullptr) return;
+            const auto f = fc.getResult();
+            if (f != juce::File()) safe->proc_.exportNvramBackup(f);
+        });
+}
+
+void OpenJX8PEditor::openNvramRestoreChooser() {
+    fileChooser_ = std::make_unique<juce::FileChooser>(
+        "Restore JX-8P NVRAM Backup (.bin)",
+        juce::File::getSpecialLocation(juce::File::userDocumentsDirectory), "*.bin");
+    juce::Component::SafePointer<OpenJX8PEditor> safe(this);
+    fileChooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+        [safe](const juce::FileChooser& fc) {
+            if (safe == nullptr) return;
+            const auto f = fc.getResult();
+            if (!f.existsAsFile()) return;
+            safe->proc_.importNvramBackup(f);
+            safe->populateBankSelector();
+            safe->refreshFromProcessorNow();
+        });
+}
+
+void OpenJX8PEditor::openPatchZipExportChooser() {
+    fileChooser_ = std::make_unique<juce::FileChooser>(
+        "Export User Patches as Portable Zip",
+        juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("OpenAM-JX8P-Patches.zip"), "*.zip");
+    juce::Component::SafePointer<OpenJX8PEditor> safe(this);
+    fileChooser_->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
+        [safe](const juce::FileChooser& fc) {
+            if (safe == nullptr) return;
+            const auto f = fc.getResult();
+            if (f != juce::File()) safe->proc_.exportPatchPackZip(f);
+        });
 }

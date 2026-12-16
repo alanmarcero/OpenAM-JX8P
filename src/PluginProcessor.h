@@ -1,7 +1,10 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #pragma once
 #include <juce_audio_utils/juce_audio_utils.h>
+#include "JX8PParams.h"
 #include "hw/JX8PBoard.h"
+#include "hw/JX8PStandaloneEngine.h"
+#include "hw/JX8PSysex.h"
 #include "suite/AbSlots.h"
 #include "suite/ExtendedSettings.h"
 #include "suite/ExtendedSettingsDialog.h"
@@ -30,29 +33,40 @@ struct JX8PUiSnapshot {
     bool vfdCursorBlink = false;
 
     jx8p::JX8PBoard::PanelLeds leds;
-    uint8_t activeBank     = 2;
-    uint8_t activeToneNum  = 0;
-    uint8_t keyAssignMode  = 0;
-    uint8_t editMode       = 0;
-    uint8_t editParamIndex = 0;
+    uint8_t activeBank = 2;
+    uint8_t activeToneNum = 16;
+    uint8_t keyAssignMode = 0;
+    uint8_t editMode = 0;
+    uint8_t editParamIndex = 23;
     uint8_t aftertouchMask = 0;
+
+    int currentProgram = 16;
+    juce::String activeBankId = "preset_a";
+    juce::String activeBankName = "Factory Preset A";
+    juce::String activeProgramName = "SOUNDTRACK";
+    juce::String activePatchUri = "preset_a::17";
+    bool patchDirty = false;
 
     std::array<uint8_t, 48> params{};
     std::array<juce::String, 32> bankToneNames{};
     std::array<bool, 128> activeNotes{};
 
     int   bendRangeIdx = 0;
-    bool  portaOn      = false;
-    bool  holdPedal    = false;
-    bool  modPush      = false;
-    float portaTime    = 0.0f;
-    float editSlider   = 0.5f;
-    float pitchBend    = 0.0f;
-    float aftertouch   = 0.0f;
+    bool  portaOn = false;
+    bool  holdPedal = false;
+    bool  modPush = false;
+    float portaTime = 0.0f;
+    float editSlider = 0.5f;
+    float pitchBend = 0.0f;
+    float modWheel = 0.0f;
+    float aftertouch = 0.0f;
+    uint8_t bendLfoDepth = 40;
+    uint8_t unisonDetune = 12;
+    double masterTuneHz = 440.0;
 
-    bool internalProtect   = false;
+    bool internalProtect = false;
     bool cartridgeInserted = true;
-    bool cartridgeProtect  = false;
+    bool cartridgeProtect = false;
 
     jx8p::JX8PAnalog::ChorusMode chorusMode = jx8p::JX8PAnalog::ChorusMode::Off;
     jx8p::JX8PAnalog::Wave dco1Wave = jx8p::JX8PAnalog::Wave::Saw;
@@ -82,11 +96,17 @@ struct JX8PUiSnapshotPod {
     bool vfdCursorBlink = false;
     jx8p::JX8PBoard::PanelLeds leds;
     uint8_t activeBank = 2;
-    uint8_t activeToneNum = 0;
+    uint8_t activeToneNum = 16;
     uint8_t keyAssignMode = 0;
     uint8_t editMode = 0;
-    uint8_t editParamIndex = 0;
+    uint8_t editParamIndex = 23;
     uint8_t aftertouchMask = 0;
+    int currentProgram = 16;
+    char activeBankId[48]{};
+    char activeBankName[48]{};
+    char activeProgramName[32]{};
+    char activePatchUri[96]{};
+    bool patchDirty = false;
     std::array<uint8_t, 48> params{};
     char bankToneNames[32][12]{};
     std::array<bool, 128> activeNotes{};
@@ -97,7 +117,11 @@ struct JX8PUiSnapshotPod {
     float portaTime = 0.0f;
     float editSlider = 0.5f;
     float pitchBend = 0.0f;
+    float modWheel = 0.0f;
     float aftertouch = 0.0f;
+    uint8_t bendLfoDepth = 40;
+    uint8_t unisonDetune = 12;
+    double masterTuneHz = 440.0;
     bool internalProtect = false;
     bool cartridgeInserted = true;
     bool cartridgeProtect = false;
@@ -118,16 +142,15 @@ struct JX8PUiSnapshotPod {
     char statusToast[128]{};
 };
 
-class OpenJX8PProcessor : public juce::AudioProcessor, private juce::Timer {
+struct BundledPresetBank {
+    juce::String id;
+    juce::String name;
+    suite::BankKind kind = suite::BankKind::Factory;
+    std::vector<jx8p::Tone59> tones;
+};
+
+class OpenJX8PProcessor : public juce::AudioProcessor {
 public:
-    struct Pg800ParamSpec {
-        uint8_t paramId;
-        const char* id;
-        const char* name;
-        const char* group;
-        int defVal;
-    };
-    static const std::array<Pg800ParamSpec, 35>& pg800Specs() noexcept;
     static juce::String pg800ParamIdFor(uint8_t paramIndex);
 
     OpenJX8PProcessor();
@@ -156,48 +179,66 @@ public:
     void getStateInformation(juce::MemoryBlock& destData) override;
     void setStateInformation(const void* data, int sizeInBytes) override;
 
+    // Test isolation seam so headless runs never touch ~/Documents or ~/Library.
+    void setTestStorageRoot(const juce::File& rootDir);
+
     // ROM / SysEx / NVRAM / Cartridge I/O
     bool autoDiscoverAndLoadRoms();
     bool loadRomFromFile(const juce::File& file);
     bool loadSysexFromFile(const juce::File& file);
     bool exportCurrentToneSysex(const juce::File& file);
+    bool exportCurrentBankSysex(const juce::File& file);
     bool exportNvramBackup(const juce::File& file);
     bool importNvramBackup(const juce::File& file);
 
     // Lock-free UI actions
     void pressButton(jx8p::JX8PBoard::Button btn, bool down);
     void tapButton(jx8p::JX8PBoard::Button btn);
+    void selectEditMapParam(uint8_t paramIndex);
     void setBendRangeIndex(int idx);
     void setPortamentoOn(bool on);
     void setHoldPedal(bool down);
     void setModTrigger(bool pushed);
+    void setModWheel(float norm01);
     void setPortamentoTime(float norm01);
     void setEditSlider(float norm01);
     void setPitchBend(float bipolar);
     void setAftertouch(float norm01);
+    void setKeyAssignMode(int mode0to5);
+    void setAftertouchMode(int mode0to3);
+    void setBendLfoDepth(uint8_t val7);
+    void setUnisonDetune(uint8_t val7);
     void setInternalProtect(bool protect);
     void setCartridgeInserted(bool inserted);
     void setCartridgeProtect(bool protect);
     void sendPg800Param(uint8_t paramIndex, uint8_t value7bit);
+    void sendPg800ManualMode();
     void sendLocalKey(int midiNote, int velocity);
     void triggerAuditionChord(bool down);
     void triggerVersionBanner();
     void allNotesOff();
     void uiBeginParamGesture(const juce::String& id);
     void uiEndParamGesture(const juce::String& id);
+    void pushUndoCheckpoint(const char* label = "edit");
 
     JX8PUiSnapshot getUiSnapshot() const;
     suite::HardwareRomInfo buildHardwareRomInfo() const;
+
+    // Preset / Bank navigation across all 632+ bundled & user presets
+    const std::vector<BundledPresetBank>& bundledBanks() const noexcept { return bundledBanks_; }
+    bool selectBankAndSlot(const juce::String& bankId, int slotIdx);
+    void stepPatch(int delta);
+    void setDemoSnapshotState(bool frozen);
 
     // Shared Suite API
     MidiCcMapping& midiCc() { return midiCc_; }
     const suite::ExtendedSettings& getExtendedSettings() const noexcept { return extSettings_; }
     void applyExtendedSettings(const suite::ExtendedSettings& next);
-    suite::MtsEspClient& mtsClient() noexcept { return mtsEsp_; }
     suite::PatchBankManager& patchManager() noexcept { return patchManager_; }
     void rebuildPatchManagerBanks();
     bool loadPatchRecord(const suite::PatchRecord& rec);
-    bool saveCurrentPatchToUserBank(const juce::String& name, const juce::String& bankId);
+    bool saveCurrentPatchToUserBank(const juce::String& name, const juce::String& category,
+                                    const juce::String& bankId = "user_default");
     void revertToSavedPatch();
     void initPatch();
     void mutateCurrentPatch(float amount);
@@ -225,45 +266,72 @@ public:
         savedEditorW_.store(w, std::memory_order_relaxed);
         savedEditorH_.store(h, std::memory_order_relaxed);
     }
+    bool isPg800Expanded() const noexcept { return pg800Expanded_.load(std::memory_order_relaxed); }
+    void setPg800Expanded(bool expanded) noexcept { pg800Expanded_.store(expanded, std::memory_order_relaxed); }
+
+    // Test-only lock helper used by headless verification to prove try_to_lock clears MIDI.
+    std::unique_lock<std::mutex> acquireBoardLockForTest() { return std::unique_lock<std::mutex>(boardMutex_); }
 
     juce::AudioProcessorValueTreeState apvts;
 
 private:
     struct UiCmd {
         enum class Type : uint8_t {
-            PressBtn, BendRange, PortaOn, HoldPedal, ModTrig, PortaTime, EditSlider,
-            PitchBend, Aftertouch, IntProtect, CartIns, CartProt, Pg800, LocalKey, Audition, Panic
+            PressBtn, BendRange, PortaOn, HoldPedal, ModTrig, ModWheel, PortaTime, EditSlider,
+            PitchBend, Aftertouch, KeyAssign, AtMode, BendLfo, UniDetune, IntProtect, CartIns,
+            CartProt, Pg800, PgManual, SelectEditParam, LocalKey, Audition, Panic
         } type = Type::Panic;
         int i1 = 0;
         int i2 = 0;
         float f1 = 0.0f;
     };
 
+    struct ApvtsSyncBundle {
+        std::array<int, jx8p::kToneParamCount> toneVals{};
+        int bendRange = 0;
+        bool portaOn = false;
+        float portaTime = 0.0f;
+        float editSlider = 0.5f;
+        float aftertouch = 0.0f;
+        int keyAssign = 0;
+        int atMode = 0;
+        int bendLfo = 40;
+        int uniDetune = 12;
+        float masterTuneHz = 440.0f;
+    };
+
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
-    void timerCallback() override;
+    void loadBundledPresetBanks();
+    void applyStandalonePanelButtonLocked(jx8p::JX8PBoard::Button btn, bool down);
     void enqueueCmd(const UiCmd& cmd) noexcept;
     void drainUiCommandsLocked();
-    void syncApvtsToBoardLocked();
-    void syncBoardToApvtsLocked();
-    void emitMidiClockIfNeededLocked(int numSamples, double bpm, bool playing);
+    void syncApvtsToEngineLocked();
+    ApvtsSyncBundle captureEngineToApvtsLocked();
+    void applyApvtsBundleUnlocked(const ApvtsSyncBundle& b, bool preserveLocked);
+    void emitMidiClockIfNeededLocked(int numSamples, double bpm, bool playing, bool forwardClock);
     void setToastLocked(const juce::String& msg, double seconds = 3.0);
     void refreshSnapshotLocked();
     bool tryLoadZip(const juce::File& zipFile);
     bool tryLoadDirectory(const juce::File& dir);
     juce::MemoryBlock capturePatchStateBlock();
     void applyPatchStateBlock(const juce::MemoryBlock& mb, bool preserveLocked = false);
+    void sendMidiToActiveEngineLocked(const juce::MidiMessage& msg, const suite::RtSettings& rt);
+    void sendPanicLocked();
 
     mutable std::mutex boardMutex_;
     jx8p::JX8PBoard board_;
+    jx8p::JX8PStandaloneEngine standalone_;
+    std::vector<BundledPresetBank> bundledBanks_;
+    std::array<jx8p::Tone59, 32> internalSramTones_{};
+    std::array<jx8p::Tone59, 32> cartSramTones_{};
 
     MidiCcMapping midiCc_{ apvts };
     suite::StateUndoManager undo_;
     suite::AbCompareSlots abSlots_;
     suite::ExtendedSettings extSettings_;
     mutable suite::TripleBuffer<suite::RtSettings> rtSettings_;
-    suite::MtsEspClient mtsEsp_;
     suite::SafetyLimiter safetyLimiter_;
-    suite::MidiOutFramer<> midiOutFramer_;
+    suite::MidiOutFramer<16384> midiOutFramer_;
     suite::PatchBankManager patchManager_{ "OpenAM-JX8P" };
     juce::File userBanksRoot_;
     juce::MemoryBlock lastSavedBlock_;
@@ -275,7 +343,24 @@ private:
     std::atomic<float> peakL_{ 0.0f };
     std::atomic<float> peakR_{ 0.0f };
     std::array<bool, 128> midiActiveNotes_{};
-    std::array<int, 35> lastPg800Val_{};
+    std::array<int8_t, 128> mappedNoteForInput_{};
+    std::array<int, jx8p::kToneParamCount> lastToneVal_{};
+    float lastPortaTimeApvts_ = 0.0f;
+    float lastEditSliderApvts_ = 0.5f;
+    float lastAftertouchApvts_ = 0.0f;
+    int lastBendRangeApvts_ = 0;
+    bool lastPortaOnApvts_ = false;
+    int lastKeyAssignApvts_ = 0;
+    int lastAtModeApvts_ = 0;
+    int lastBendLfoApvts_ = 40;
+    int lastUniDetuneApvts_ = 12;
+    float lastMasterTuneApvts_ = 440.0f;
+    float modWheelNorm_ = 0.0f;
+
+    juce::String activeBankId_{ "preset_a" };
+    juce::String activeBankName_{ "Factory Preset A" };
+    juce::String activePatchUri_{ "preset_a::17" };
+    int activeBankSlot_ = 16;
 
     juce::String loadedRomPath_;
     juce::String romSourceName_;
@@ -287,9 +372,11 @@ private:
     bool hostWasPlaying_ = false;
     double midiClockPhase_ = 0.0;
     float lastCpuPct_ = 0.0f;
+    bool demoFrozen_ = false;
     std::atomic<bool> patchDirty_{ false };
     std::atomic<int> savedEditorW_{ 0 };
     std::atomic<int> savedEditorH_{ 0 };
+    std::atomic<bool> pg800Expanded_{ false };
 
     suite::LastSessionState lastSession_{ *this, "OpenAM-JX8P" };
 

@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #pragma once
+#include "hw/ByteRing.h"
 #include <cstdint>
-#include <deque>
 #include <functional>
 
 namespace jx8p {
@@ -106,7 +106,7 @@ private:
     int     txBusyCycles_  = 0;
     int     rxPacingCycles_ = 0;
     bool    turboSerial_   = false;
-    std::deque<uint8_t> rxQueue_;
+    FixedByteRing<16384> rxQueue_;
 
     // RAMCR ($14)
     uint8_t ramcr_ = 0xC0;
@@ -124,7 +124,7 @@ private:
     void push16(uint16_t v){ push8(uint8_t(v & 0xFF)); push8(uint8_t(v >> 8)); }
     uint16_t pop16()       { uint8_t hi = pop8(); uint8_t lo = pop8(); return uint16_t((hi << 8) | lo); }
 
-    void setFlag(uint8_t f, bool on) { if (on) CCR |= f; else CCR &= uint8_t(~f); }
+    void setFlag(uint8_t f, bool on) { CCR = on ? uint8_t(CCR | f) : uint8_t(CCR & uint8_t(~f)); }
     bool flag(uint8_t f) const { return (CCR & f) != 0; }
     void updateNZ8(uint8_t v)  { setFlag(kFlagN, (v & 0x80) != 0); setFlag(kFlagZ, v == 0); }
     void updateNZ16(uint16_t v){ setFlag(kFlagN, (v & 0x8000) != 0); setFlag(kFlagZ, v == 0); }

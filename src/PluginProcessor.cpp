@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include "Jx8pPresetData.h"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -21,65 +22,55 @@ void copyCString(char (&dst)[N], const char* src) noexcept {
 }
 
 void setParamSynced(juce::AudioProcessorValueTreeState& apvts, const juce::String& id, float plainVal) {
-    if (auto* p = apvts.getParameter(id))
-        p->setValueNotifyingHost(p->convertTo0to1(plainVal));
+    auto* p = apvts.getParameter(id);
+    if (p == nullptr) return;
+    p->setValueNotifyingHost(p->convertTo0to1(plainVal));
 }
 
-bool isValidCpuARom(const uint8_t* d, size_t n) {
-    return d && n == 16384 && d[0x3FFE] == 0xC0 && d[0x3FFF] == 0x00;
+bool isValidCpuARom(const uint8_t* d, size_t n) noexcept {
+    return d != nullptr && n == 16384 && d[0x3FFE] == 0xC0 && d[0x3FFF] == 0x00;
 }
 
-bool isValidCpuBRom(const uint8_t* d, size_t n) {
-    return d && n == 8192 && d[0x0000] == 0x21;
+bool isValidCpuBRom(const uint8_t* d, size_t n) noexcept {
+    return d != nullptr && n == 8192 && d[0x0000] == 0x21;
+}
+
+juce::String inferNativeCategory(const juce::String& name) {
+    const auto u = name.toUpperCase();
+    if (u.contains("PIANO") || u.contains("CLAV") || u.contains("ORGAN") || u.contains("TINE") || u.contains("ELEC") || u.contains("HARPSI"))
+        return "Keys";
+    if (u.contains("BASS") || u.contains("UPRITE") || u.contains("SLAP"))
+        return "Bass";
+    if (u.contains("BRASS") || u.contains("HORN") || u.contains("TRUMP") || u.contains("FLUTE") || u.contains("WIND") || u.contains("SAX") || u.contains("OBOE"))
+        return "Brass";
+    if (u.contains("STRING") || u.contains("BOW") || u.contains("CELLO") || u.contains("VIOL") || u.contains("CHOIR") || u.contains("VOX") || u.contains("ORCH"))
+        return "Strings";
+    if (u.contains("LEAD") || u.contains("SOLO") || u.contains("SYNC"))
+        return "Lead";
+    if (u.contains("BELL") || u.contains("VIBE") || u.contains("MARIMB") || u.contains("GUIT") || u.contains("HARP") || u.contains("KOTO") || u.contains("PLUCK") || u.contains("KALIMB"))
+        return "Pluck";
+    if (u.contains("DRUM") || u.contains("PERC") || u.contains("TIMP") || u.contains("GONG") || u.contains("SNARE") || u.contains("KICK"))
+        return "Percussion/Drum";
+    if (u.contains("JET") || u.contains("FX") || u.contains("STORM") || u.contains("SPACE") || u.contains("LASER") || u.contains("NOISE") || u.contains("PSYCHO") || u.contains("SCI"))
+        return "FX";
+    if (u.contains("PAD") || u.contains("SOUND") || u.contains("SWEEP") || u.contains("WARM") || u.contains("POLY") || u.contains("ATMOS") || u.contains("OPEN"))
+        return "Pad";
+    return {};
+}
+
+bool isPerformanceOrSystemParam(const juce::String& id) {
+    return id == "master_volume" || id == "turbo_midi" || id == "porta_time"
+        || id == "edit_slider" || id == "aftertouch" || id == "master_tune"
+        || id == "bend_range" || id == "porta_on" || id == "key_assign_mode"
+        || id == "aftertouch_mode";
 }
 
 } // namespace
 
-const std::array<OpenJX8PProcessor::Pg800ParamSpec, 35>& OpenJX8PProcessor::pg800Specs() noexcept {
-    static constexpr std::array<Pg800ParamSpec, 35> kSpecs = {{
-        {  0, "pg_00", "DCO-1 Range",      "DCO-1",        48 },
-        {  1, "pg_01", "DCO-1 Waveform",   "DCO-1",       112 },
-        {  2, "pg_02", "DCO-1 Tune",       "DCO-1",        64 },
-        {  3, "pg_03", "DCO-1 LFO Depth",  "DCO-1",         0 },
-        {  4, "pg_04", "DCO-1 Env Depth",  "DCO-1",        64 },
-        {  5, "pg_05", "DCO-2 Range",      "DCO-2",        48 },
-        {  6, "pg_06", "DCO-2 Waveform",   "DCO-2",       112 },
-        {  7, "pg_07", "DCO-2 Cross Mod",  "DCO-2",        16 },
-        {  8, "pg_08", "DCO-2 Tune",       "DCO-2",        64 },
-        {  9, "pg_09", "DCO-2 Fine Tune",  "DCO-2",        64 },
-        { 10, "pg_10", "DCO-2 LFO Depth",  "DCO-2",         0 },
-        { 11, "pg_11", "DCO-2 Env Depth",  "DCO-2",        64 },
-        { 17, "pg_17", "Mixer DCO-1",      "Mixer & HPF", 100 },
-        { 18, "pg_18", "Mixer DCO-2",      "Mixer & HPF", 100 },
-        { 19, "pg_19", "Mixer Env Depth",  "Mixer & HPF",  64 },
-        { 22, "pg_22", "HPF Cutoff",       "Mixer & HPF",  16 },
-        { 23, "pg_23", "VCF Cutoff",       "VCF (IR3R05)", 96 },
-        { 24, "pg_24", "VCF Resonance",    "VCF (IR3R05)", 24 },
-        { 25, "pg_25", "VCF LFO Depth",    "VCF (IR3R05)",  0 },
-        { 26, "pg_26", "VCF Env Depth",    "VCF (IR3R05)", 80 },
-        { 27, "pg_27", "VCF Key Follow",   "VCF (IR3R05)", 64 },
-        { 30, "pg_30", "VCA Level",        "VCA & Chorus",110 },
-        { 47, "pg_47", "VCA Mode",         "VCA & Chorus", 80 },
-        { 32, "pg_32", "Chorus Mode",      "VCA & Chorus", 48 },
-        { 33, "pg_33", "LFO Waveform",     "LFO",          80 },
-        { 34, "pg_34", "LFO Delay",        "LFO",          16 },
-        { 35, "pg_35", "LFO Rate",         "LFO",          48 },
-        { 36, "pg_36", "Env-1 Attack",     "ENV-1",         8 },
-        { 37, "pg_37", "Env-1 Decay",      "ENV-1",        48 },
-        { 38, "pg_38", "Env-1 Sustain",    "ENV-1",        96 },
-        { 39, "pg_39", "Env-1 Release",    "ENV-1",        32 },
-        { 41, "pg_41", "Env-2 Attack",     "ENV-2",         4 },
-        { 42, "pg_42", "Env-2 Decay",      "ENV-2",        48 },
-        { 43, "pg_43", "Env-2 Sustain",    "ENV-2",       104 },
-        { 44, "pg_44", "Env-2 Release",    "ENV-2",        36 }
-    }};
-    return kSpecs;
-}
-
 juce::String OpenJX8PProcessor::pg800ParamIdFor(uint8_t paramIndex) {
-    for (const auto& sp : pg800Specs())
-        if (sp.paramId == paramIndex) return sp.id;
-    return {};
+    const int idx = jx8p::findToneSpecIndexByParam(paramIndex);
+    if (idx < 0) return {};
+    return jx8p::toneParamSpecs()[size_t(idx)].apvtsId;
 }
 
 juce::AudioProcessorValueTreeState::ParameterLayout OpenJX8PProcessor::createParameterLayout() {
@@ -97,27 +88,92 @@ juce::AudioProcessorValueTreeState::ParameterLayout OpenJX8PProcessor::createPar
         juce::ParameterID{ "porta_time", 1 }, "Portamento Time",
         juce::NormalisableRange<float>(0.0f, 1.0f, 0.004f), 0.0f,
         juce::AudioParameterFloatAttributes().withStringFromValueFunction(pctFmt)));
+    perf->addChild(std::make_unique<juce::AudioParameterBool>(
+        juce::ParameterID{ "porta_on", 1 }, "Portamento Switch", false));
+    perf->addChild(std::make_unique<juce::AudioParameterChoice>(
+        juce::ParameterID{ "bend_range", 1 }, "Bend Range",
+        juce::StringArray{ "2 ST", "3 ST", "4 ST", "7 ST" }, 0));
     perf->addChild(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID{ "edit_slider", 1 }, "Edit Slider",
         juce::NormalisableRange<float>(0.0f, 1.0f, 0.004f), 0.5f,
         juce::AudioParameterFloatAttributes().withStringFromValueFunction(pctFmt)));
     perf->addChild(std::make_unique<juce::AudioParameterFloat>(
-        juce::ParameterID{ "aftertouch", 1 }, "Aftertouch",
+        juce::ParameterID{ "aftertouch", 1 }, "Aftertouch Depth",
         juce::NormalisableRange<float>(0.0f, 1.0f, 0.005f), 0.0f,
         juce::AudioParameterFloatAttributes().withStringFromValueFunction(pctFmt)));
+    perf->addChild(std::make_unique<juce::AudioParameterChoice>(
+        juce::ParameterID{ "key_assign_mode", 1 }, "Key Assign Mode",
+        juce::StringArray{ "POLY 1", "UNISON 1", "SOLO 1", "POLY 2", "UNISON 2", "SOLO 2" }, 0));
+    perf->addChild(std::make_unique<juce::AudioParameterChoice>(
+        juce::ParameterID{ "aftertouch_mode", 1 }, "Aftertouch Mode",
+        juce::StringArray{ "OFF", "VIBRATO", "BRILLIANCE", "VOLUME" }, 0));
+    perf->addChild(std::make_unique<juce::AudioParameterInt>(
+        juce::ParameterID{ "bend_lfo_depth", 1 }, "Bend LFO Depth", 0, 127, 40));
+    perf->addChild(std::make_unique<juce::AudioParameterInt>(
+        juce::ParameterID{ "unison_detune", 1 }, "Unison Detune", 0, 127, 12));
+    juce::NormalisableRange<float> tuneRange(436.0f, 448.0f, 0.1f);
+    tuneRange.setSkewForCentre(440.0f);
+    perf->addChild(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID{ "master_tune", 1 }, "Master Tune",
+        tuneRange, 440.0f,
+        juce::AudioParameterFloatAttributes().withStringFromValueFunction([](float v, int) {
+            return juce::String(v, 1) + " Hz";
+        })));
     layout.add(std::move(perf));
 
-    // All 35 Roland PG-800 hardware programmer sliders bridged into grouped APVTS
+    // All 44 active Roland JX-8P / PG-800 Tone parameters with authentic Manual formatting.
     auto pgGroup = std::make_unique<juce::AudioProcessorParameterGroup>("pg800", "PG-800 Programmer", "|");
-    for (const auto& sp : pg800Specs()) {
+    for (const auto& sp : jx8p::toneParamSpecs()) {
         pgGroup->addChild(std::make_unique<juce::AudioParameterInt>(
-            juce::ParameterID{ sp.id, 1 }, sp.name, 0, 127, sp.defVal,
-            juce::AudioParameterIntAttributes().withStringFromValueFunction([](int v, int) {
-                return juce::String((std::clamp(v, 0, 127) * 100) >> 7);
+            juce::ParameterID{ sp.apvtsId, 1 }, sp.fullName, 0, 127, sp.defaultVal7,
+            juce::AudioParameterIntAttributes().withStringFromValueFunction([sp](int v, int) {
+                return juce::String(jx8p::formatToneParamValue(sp, v));
             })));
     }
     layout.add(std::move(pgGroup));
     return layout;
+}
+
+void OpenJX8PProcessor::loadBundledPresetBanks() {
+    bundledBanks_.clear();
+    auto loadOne = [&](const char* id, const char* name, suite::BankKind kind,
+                       const char* raw, int rawLen) {
+        BundledPresetBank bank;
+        bank.id = id;
+        bank.name = name;
+        bank.kind = kind;
+        if (raw != nullptr && rawLen > 0) {
+            const auto parsed = jx8p::JX8PSysex::parseBuffer(
+                reinterpret_cast<const uint8_t*>(raw), size_t(rawLen), true);
+            bank.tones = parsed.tones;
+        }
+        bundledBanks_.push_back(std::move(bank));
+    };
+
+    loadOne("preset_a", "Factory Preset A", suite::BankKind::Factory,
+            Jx8pPresetData::jx8p_factory_preset_a_syx, Jx8pPresetData::jx8p_factory_preset_a_syxSize);
+    loadOne("preset_b", "Factory Preset B", suite::BankKind::Factory,
+            Jx8pPresetData::jx8p_factory_preset_b_syx, Jx8pPresetData::jx8p_factory_preset_b_syxSize);
+    loadOne("internal", "Factory Internal", suite::BankKind::HardwareRom,
+            Jx8pPresetData::jx8p_factory_internal_syx, Jx8pPresetData::jx8p_factory_internal_syxSize);
+    loadOne("mschreier", "Marc Schreier", suite::BankKind::Factory,
+            Jx8pPresetData::jx8p_mschreier_collection_syx, Jx8pPresetData::jx8p_mschreier_collection_syxSize);
+    loadOne("rcl9", "RCL9 Vintage", suite::BankKind::Factory,
+            Jx8pPresetData::jx8p_rcl9_vintage_collection_syx, Jx8pPresetData::jx8p_rcl9_vintage_collection_syxSize);
+
+    // Seed Internal SRAM (I 1..32) from Factory Internal and M-16C Cartridge (C 1..32) from Marc Schreier.
+    const auto initTone = jx8p::JX8PSysex::makeInitTone();
+    internalSramTones_.fill(initTone);
+    cartSramTones_.fill(initTone);
+
+    if (bundledBanks_.size() >= 3) {
+        const auto& intTones = bundledBanks_[2].tones;
+        for (size_t i = 0; i < 32 && i < intTones.size(); ++i) internalSramTones_[i] = intTones[i];
+    }
+    if (bundledBanks_.size() >= 4) {
+        const auto& msTones = bundledBanks_[3].tones;
+        for (size_t i = 0; i < 32 && i < msTones.size(); ++i) cartSramTones_[i] = msTones[i];
+    }
 }
 
 OpenJX8PProcessor::OpenJX8PProcessor()
@@ -125,8 +181,9 @@ OpenJX8PProcessor::OpenJX8PProcessor()
                          .withOutput("Output", juce::AudioChannelSet::stereo(), true)),
       apvts(*this, nullptr, "PARAMS", createParameterLayout()) {
     (void)suite::StandaloneAudioBridge::instance();
-    const auto& specs = pg800Specs();
-    for (size_t i = 0; i < specs.size(); ++i) lastPg800Val_[i] = specs[i].defVal;
+    mappedNoteForInput_.fill(-1);
+    const auto& specs = jx8p::toneParamSpecs();
+    for (size_t i = 0; i < specs.size(); ++i) lastToneVal_[i] = specs[i].defaultVal7;
 
     userBanksRoot_ = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
                          .getChildFile("Alan Marcero")
@@ -138,29 +195,50 @@ OpenJX8PProcessor::OpenJX8PProcessor()
     }
     rtSettings_.publish(extSettings_.rt);
 
-    autoDiscoverAndLoadRoms();
+    loadBundledPresetBanks();
+
+    // Cold-boot standalone silicon with iconic 1985 Factory Preset A slot 16 ("  P17 SOUNDTRACK").
+    jx8p::Tone59 bootTone = jx8p::JX8PSysex::makeInitTone();
+    if (!bundledBanks_.empty() && bundledBanks_[0].tones.size() > 16) {
+        bootTone = bundledBanks_[0].tones[16];
+    }
     {
         std::lock_guard<std::mutex> lock(boardMutex_);
-        syncBoardToApvtsLocked();
+        standalone_.loadTone59(bootTone, 2, 16);
+        board_.restoreEditTone59(bootTone);
+        activeBankId_ = "preset_a";
+        activeBankName_ = "Factory Preset A";
+        activeBankSlot_ = 16;
+        activePatchUri_ = "preset_a::17";
+    }
+
+    autoDiscoverAndLoadRoms();
+
+    ApvtsSyncBundle bundle;
+    {
+        std::lock_guard<std::mutex> lock(boardMutex_);
+        bundle = captureEngineToApvtsLocked();
         refreshSnapshotLocked();
     }
+    applyApvtsBundleUnlocked(bundle, false);
 
     lastSavedBlock_ = capturePatchStateBlock();
     abSlots_.captureCurrentIntoActive(lastSavedBlock_);
     undo_.reset(lastSavedBlock_);
     rebuildPatchManagerBanks();
     lastSession_.initialize();
-    if (juce::MessageManager::getInstanceWithoutCreating() != nullptr)
-        startTimerHz(5);
 }
 
 OpenJX8PProcessor::~OpenJX8PProcessor() {
-    stopTimer();
     lastSession_.shutdown();
 }
 
-void OpenJX8PProcessor::timerCallback() {
-    undo_.pushSnapshot(capturePatchStateBlock(), "panel");
+void OpenJX8PProcessor::setTestStorageRoot(const juce::File& rootDir) {
+    rootDir.createDirectory();
+    userBanksRoot_ = rootDir.getChildFile("UserBanks");
+    userBanksRoot_.createDirectory();
+    patchManager_.setDatabaseFile(rootDir.getChildFile("patch-db.json"));
+    rebuildPatchManagerBanks();
 }
 
 bool OpenJX8PProcessor::isBusesLayoutSupported(const BusesLayout& layouts) const {
@@ -171,7 +249,9 @@ void OpenJX8PProcessor::prepareToPlay(double sampleRate, int) {
     std::lock_guard<std::mutex> lock(boardMutex_);
     sampleRate_ = std::max(8000.0, sampleRate);
     board_.setSampleRate(sampleRate_);
+    standalone_.setSampleRate(sampleRate_);
     safetyLimiter_.prepare(sampleRate_);
+    safetyLimiter_.setMasterVolumeDb(0.0f);
     midiOutFramer_.reset();
     midiClockPhase_ = 0.0;
     hostWasPlaying_ = false;
@@ -182,36 +262,269 @@ void OpenJX8PProcessor::enqueueCmd(const UiCmd& cmd) noexcept {
     (void)uiCmdFifo_.push(cmd);
 }
 
+void OpenJX8PProcessor::applyStandalonePanelButtonLocked(jx8p::JX8PBoard::Button btn, bool down) {
+    if (!down) return;
+    const int id = static_cast<int>(btn);
+    if (id >= 0 && id < 32) {
+        const uint8_t bank = standalone_.getActiveBank();
+        jx8p::Tone59 chosen = standalone_.currentTone();
+        if (bank == 0) {
+            chosen = cartSramTones_[size_t(id)];
+            activeBankId_ = "cartridge";
+            activeBankName_ = "M-16C Cartridge";
+        }
+        if (bank == 1) {
+            chosen = internalSramTones_[size_t(id)];
+            activeBankId_ = "internal";
+            activeBankName_ = "Factory Internal";
+        }
+        if (bank == 2 && !bundledBanks_.empty() && size_t(id) < bundledBanks_[0].tones.size()) {
+            chosen = bundledBanks_[0].tones[size_t(id)];
+            activeBankId_ = "preset_a";
+            activeBankName_ = "Factory Preset A";
+        }
+        if (bank == 3 && bundledBanks_.size() > 1 && size_t(id) < bundledBanks_[1].tones.size()) {
+            chosen = bundledBanks_[1].tones[size_t(id)];
+            activeBankId_ = "preset_b";
+            activeBankName_ = "Factory Preset B";
+        }
+        activeBankSlot_ = id;
+        activePatchUri_ = activeBankId_ + "::" + juce::String::formatted("%02d", id + 1);
+        standalone_.loadTone59(chosen, bank, uint8_t(id));
+        board_.restoreEditTone59(chosen);
+        const auto& specs = jx8p::toneParamSpecs();
+        for (size_t i = 0; i < specs.size(); ++i)
+            lastToneVal_[i] = standalone_.getToneParam(specs[i].paramIndex);
+        patchDirty_.store(false, std::memory_order_relaxed);
+        return;
+    }
+
+    if (btn == jx8p::JX8PBoard::Button::Preset) {
+        const uint8_t nextBank = (standalone_.getActiveBank() == 2) ? uint8_t(3) : uint8_t(2);
+        const uint8_t slot = standalone_.getActiveToneNum() & 0x1Fu;
+        const size_t bankVecIdx = (nextBank == 2) ? 0u : 1u;
+        if (bankVecIdx < bundledBanks_.size() && slot < bundledBanks_[bankVecIdx].tones.size()) {
+            const auto& tone = bundledBanks_[bankVecIdx].tones[slot];
+            standalone_.loadTone59(tone, nextBank, slot);
+            board_.restoreEditTone59(tone);
+            activeBankId_ = bundledBanks_[bankVecIdx].id;
+            activeBankName_ = bundledBanks_[bankVecIdx].name;
+            activeBankSlot_ = int(slot);
+            activePatchUri_ = activeBankId_ + "::" + juce::String::formatted("%02d", int(slot) + 1);
+        }
+        return;
+    }
+    if (btn == jx8p::JX8PBoard::Button::Internal) {
+        const uint8_t slot = standalone_.getActiveToneNum() & 0x1Fu;
+        standalone_.loadTone59(internalSramTones_[slot], 1, slot);
+        board_.restoreEditTone59(internalSramTones_[slot]);
+        activeBankId_ = "internal";
+        activeBankName_ = "Factory Internal";
+        activeBankSlot_ = int(slot);
+        activePatchUri_ = "internal::" + juce::String::formatted("%02d", int(slot) + 1);
+        return;
+    }
+    if (btn == jx8p::JX8PBoard::Button::Cartridge) {
+        if (!board_.getCartridgeInserted()) {
+            setToastLocked("No M-16C Cartridge Inserted", 2.0);
+            return;
+        }
+        const uint8_t slot = standalone_.getActiveToneNum() & 0x1Fu;
+        standalone_.loadTone59(cartSramTones_[slot], 0, slot);
+        board_.restoreEditTone59(cartSramTones_[slot]);
+        activeBankId_ = "cartridge";
+        activeBankName_ = "M-16C Cartridge";
+        activeBankSlot_ = int(slot);
+        activePatchUri_ = "cartridge::" + juce::String::formatted("%02d", int(slot) + 1);
+        return;
+    }
+    if (btn == jx8p::JX8PBoard::Button::Poly) {
+        const int cur = standalone_.getKeyAssignMode();
+        standalone_.setKeyAssignMode(cur == 0 ? 3 : 0);
+        return;
+    }
+    if (btn == jx8p::JX8PBoard::Button::Unison) {
+        const int cur = standalone_.getKeyAssignMode();
+        standalone_.setKeyAssignMode(cur == 1 ? 4 : 1);
+        return;
+    }
+    if (btn == jx8p::JX8PBoard::Button::Solo) {
+        const int cur = standalone_.getKeyAssignMode();
+        standalone_.setKeyAssignMode(cur == 2 ? 5 : 2);
+        return;
+    }
+    if (btn == jx8p::JX8PBoard::Button::AtVibrato) {
+        standalone_.setAftertouchMode(standalone_.getAftertouchMode() == 1 ? 0 : 1);
+        return;
+    }
+    if (btn == jx8p::JX8PBoard::Button::AtBrilliance) {
+        standalone_.setAftertouchMode(standalone_.getAftertouchMode() == 2 ? 0 : 2);
+        return;
+    }
+    if (btn == jx8p::JX8PBoard::Button::AtVolume) {
+        standalone_.setAftertouchMode(standalone_.getAftertouchMode() == 3 ? 0 : 3);
+        return;
+    }
+    if (btn == jx8p::JX8PBoard::Button::Edit) {
+        const uint8_t next = (standalone_.getEditMode() == 7) ? uint8_t(0) : uint8_t(7);
+        standalone_.setEditMode(next, standalone_.getEditParamIndex());
+        return;
+    }
+    if (btn == jx8p::JX8PBoard::Button::MasterTune) {
+        standalone_.setEditMode(standalone_.getEditMode() == 4 ? uint8_t(0) : uint8_t(4), 0);
+        return;
+    }
+    if (btn == jx8p::JX8PBoard::Button::Midi) {
+        standalone_.setEditMode(standalone_.getEditMode() == 5 ? uint8_t(0) : uint8_t(5), 0);
+        return;
+    }
+    if (btn == jx8p::JX8PBoard::Button::Name) {
+        standalone_.setEditMode(standalone_.getEditMode() == 6 ? uint8_t(0) : uint8_t(6), 0);
+        return;
+    }
+    if (btn == jx8p::JX8PBoard::Button::Write) {
+        const uint8_t slot = standalone_.getActiveToneNum() & 0x1Fu;
+        if (standalone_.getActiveBank() == 0 && board_.getCartridgeInserted() && !board_.getCartridgeProtect()) {
+            cartSramTones_[slot] = standalone_.currentTone();
+            setToastLocked("Saved Tone to M-16C C" + juce::String(int(slot) + 1), 2.5);
+            return;
+        }
+        if (!board_.getInternalProtect()) {
+            internalSramTones_[slot] = standalone_.currentTone();
+            setToastLocked("Saved Tone to Internal I" + juce::String(int(slot) + 1), 2.5);
+            return;
+        }
+        setToastLocked("Memory Protect is ON", 2.0);
+        return;
+    }
+    if (btn == jx8p::JX8PBoard::Button::ChainDown || btn == jx8p::JX8PBoard::Button::ChainUp) {
+        const int delta = (btn == jx8p::JX8PBoard::Button::ChainUp) ? 1 : -1;
+        const int nextSlot = (int(standalone_.getActiveToneNum()) + delta + 32) % 32;
+        applyStandalonePanelButtonLocked(static_cast<jx8p::JX8PBoard::Button>(nextSlot), true);
+    }
+}
+
+void OpenJX8PProcessor::sendPanicLocked() {
+    board_.releaseAllLocalKeys();
+    standalone_.allNotesOff();
+    const int basicCh = board_.getBasicMidiChannel();
+    if (board_.hasRoms()) {
+        for (int n = 0; n < 128; ++n) {
+            if (midiActiveNotes_[size_t(n)]) board_.sendMidiNoteOff(basicCh, n);
+        }
+        const uint8_t cc123[3] = { uint8_t(0xB0 | basicCh), 0x7B, 0x00 };
+        const uint8_t cc120[3] = { uint8_t(0xB0 | basicCh), 0x78, 0x00 };
+        board_.sendMidiBytes(cc123, 3);
+        board_.sendMidiBytes(cc120, 3);
+    }
+    midiActiveNotes_.fill(false);
+    mappedNoteForInput_.fill(-1);
+    safetyLimiter_.reset();
+    setToastLocked("All Notes Off", 2.0);
+}
+
 void OpenJX8PProcessor::drainUiCommandsLocked() {
     UiCmd c;
     while (uiCmdFifo_.pop(c)) {
         switch (c.type) {
-            case UiCmd::Type::PressBtn:
-                board_.setButton(static_cast<jx8p::JX8PBoard::Button>(c.i1), c.i2 != 0);
+            case UiCmd::Type::PressBtn: {
+                const auto btn = static_cast<jx8p::JX8PBoard::Button>(c.i1);
+                board_.setButton(btn, c.i2 != 0);
+                if (!board_.hasRoms()) applyStandalonePanelButtonLocked(btn, c.i2 != 0);
                 break;
+            }
             case UiCmd::Type::BendRange:
                 board_.setBendRangeIndex(c.i1);
+                standalone_.setBendRangeIndex(c.i1);
+                lastBendRangeApvts_ = std::clamp(c.i1, 0, 3);
                 break;
             case UiCmd::Type::PortaOn:
                 board_.setPortamentoOn(c.i1 != 0);
+                standalone_.setPortamentoOn(c.i1 != 0);
+                lastPortaOnApvts_ = (c.i1 != 0);
                 break;
             case UiCmd::Type::HoldPedal:
                 board_.setHoldPedal(c.i1 != 0);
+                standalone_.setHoldPedal(c.i1 != 0);
                 break;
             case UiCmd::Type::ModTrig:
                 board_.setModTrigger(c.i1 != 0);
+                standalone_.setModPush(c.i1 != 0);
                 break;
+            case UiCmd::Type::ModWheel: {
+                modWheelNorm_ = std::clamp(c.f1, 0.0f, 1.0f);
+                standalone_.setModWheel(modWheelNorm_);
+                if (board_.hasRoms()) {
+                    const uint8_t ch = uint8_t(board_.getBasicMidiChannel() & 0x0F);
+                    const uint8_t val7 = uint8_t(std::lround(modWheelNorm_ * 127.0f));
+                    const uint8_t cc1[3] = { uint8_t(0xB0 | ch), 0x01, val7 };
+                    board_.sendMidiBytes(cc1, 3);
+                }
+                break;
+            }
             case UiCmd::Type::PortaTime:
                 board_.setPortamentoTime(c.f1);
+                standalone_.setPortamentoTime(c.f1);
+                lastPortaTimeApvts_ = c.f1;
                 break;
             case UiCmd::Type::EditSlider:
                 board_.setEditSlider(c.f1);
+                standalone_.setEditSlider(c.f1);
+                lastEditSliderApvts_ = c.f1;
+                if (!board_.hasRoms() && standalone_.getEditMode() == 7) {
+                    const uint8_t pid = standalone_.getEditParamIndex();
+                    const uint8_t val7 = uint8_t(std::lround(std::clamp(c.f1, 0.0f, 1.0f) * 127.0f));
+                    standalone_.setToneParam(pid, val7);
+                    board_.setWorkRamParam(pid, val7);
+                    const int sidx = jx8p::findToneSpecIndexByParam(pid);
+                    if (sidx >= 0) lastToneVal_[size_t(sidx)] = int(val7);
+                }
                 break;
             case UiCmd::Type::PitchBend:
                 board_.setPitchBend(c.f1);
+                standalone_.setPitchBend(c.f1);
                 break;
             case UiCmd::Type::Aftertouch:
                 board_.setAftertouch(c.f1);
+                standalone_.setAftertouchSlider(c.f1);
+                lastAftertouchApvts_ = c.f1;
+                break;
+            case UiCmd::Type::KeyAssign:
+                standalone_.setKeyAssignMode(c.i1);
+                lastKeyAssignApvts_ = std::clamp(c.i1, 0, 5);
+                if (board_.hasRoms()) {
+                    const auto ipr = jx8p::JX8PSysex::encodeLevel2Ipr(
+                        3, jx8p::keyAssignIndexToHwCode(c.i1), uint8_t(board_.getBasicMidiChannel()));
+                    board_.sendMidiBytes(ipr.data(), ipr.size());
+                }
+                break;
+            case UiCmd::Type::AtMode:
+                standalone_.setAftertouchMode(c.i1);
+                lastAtModeApvts_ = std::clamp(c.i1, 0, 3);
+                if (board_.hasRoms()) {
+                    static constexpr uint8_t kAtCodes[4] = { 0, 1, 2, 4 };
+                    const auto ipr = jx8p::JX8PSysex::encodeLevel2Ipr(
+                        4, kAtCodes[std::clamp(c.i1, 0, 3)], uint8_t(board_.getBasicMidiChannel()));
+                    board_.sendMidiBytes(ipr.data(), ipr.size());
+                }
+                break;
+            case UiCmd::Type::BendLfo:
+                standalone_.setBendLfoDepth(uint8_t(c.i1 & 0x7F));
+                lastBendLfoApvts_ = std::clamp(c.i1, 0, 127);
+                if (board_.hasRoms()) {
+                    const auto ipr = jx8p::JX8PSysex::encodeLevel2Ipr(
+                        5, uint8_t(c.i1 & 0x7F), uint8_t(board_.getBasicMidiChannel()));
+                    board_.sendMidiBytes(ipr.data(), ipr.size());
+                }
+                break;
+            case UiCmd::Type::UniDetune:
+                standalone_.setUnisonDetune(uint8_t(c.i1 & 0x7F));
+                lastUniDetuneApvts_ = std::clamp(c.i1, 0, 127);
+                if (board_.hasRoms()) {
+                    const auto ipr = jx8p::JX8PSysex::encodeLevel2Ipr(
+                        6, uint8_t(c.i1 & 0x7F), uint8_t(board_.getBasicMidiChannel()));
+                    board_.sendMidiBytes(ipr.data(), ipr.size());
+                }
                 break;
             case UiCmd::Type::IntProtect:
                 board_.setInternalProtect(c.i1 != 0);
@@ -226,73 +539,199 @@ void OpenJX8PProcessor::drainUiCommandsLocked() {
             case UiCmd::Type::Pg800: {
                 const uint8_t pid = static_cast<uint8_t>(c.i1 & 0x3F);
                 const uint8_t val7 = static_cast<uint8_t>(std::clamp(c.i2, 0, 127));
+                // Sync lastToneVal_ first so syncApvtsToEngineLocked never floods a duplicate PG-800 packet.
+                const int sidx = jx8p::findToneSpecIndexByParam(pid);
+                if (sidx >= 0) lastToneVal_[size_t(sidx)] = int(val7);
                 board_.setWorkRamParam(pid, val7);
+                standalone_.setToneParam(pid, val7);
                 if (board_.hasRoms()) board_.sendPg800Param(pid, val7);
+                break;
+            }
+            case UiCmd::Type::PgManual:
+                if (board_.hasRoms()) board_.sendPg800ManualMode();
+                setToastLocked("PG-800 Manual Mode: Active Panel Values", 2.0);
+                break;
+            case UiCmd::Type::SelectEditParam: {
+                const uint8_t pid = uint8_t(std::clamp(c.i1, 0, 47));
+                standalone_.setEditMode(7, pid);
+                const uint8_t curVal = board_.hasRoms() ? board_.getCurrentParamValue(pid)
+                                                        : standalone_.getToneParam(pid);
+                const float norm = float(curVal) / 127.0f;
+                standalone_.setEditSlider(norm);
+                board_.setEditSlider(norm);
+                const int sidx = jx8p::findToneSpecIndexByParam(pid);
+                if (sidx >= 0) {
+                    const auto& sp = jx8p::toneParamSpecs()[size_t(sidx)];
+                    setToastLocked(juce::String(sp.editCode) + " " + sp.fullName + ": "
+                                   + juce::String(jx8p::formatToneParamValue(sp, curVal)), 2.5);
+                }
                 break;
             }
             case UiCmd::Type::LocalKey: {
                 if (board_.hasRoms()) board_.setLocalKey(c.i1, c.i2);
-                if (c.i1 >= 0 && c.i1 < 128) midiActiveNotes_[static_cast<size_t>(c.i1)] = (c.i2 > 0);
+                if (!board_.hasRoms()) {
+                    if (c.i2 > 0) standalone_.noteOn(c.i1, c.i2);
+                    if (c.i2 <= 0) standalone_.noteOff(c.i1);
+                }
+                if (c.i1 >= 0 && c.i1 < 128) midiActiveNotes_[size_t(c.i1)] = (c.i2 > 0);
                 break;
             }
             case UiCmd::Type::Audition: {
-                if (!board_.hasRoms()) break;
                 static constexpr int kNotes[5] = { 48, 55, 59, 62, 64 };
+                const int ch = board_.getBasicMidiChannel();
                 for (int n : kNotes) {
-                    if (c.i1 != 0) board_.sendMidiNoteOn(0, n, 102);
-                    else           board_.sendMidiNoteOff(0, n);
-                    midiActiveNotes_[static_cast<size_t>(n)] = (c.i1 != 0);
+                    if (board_.hasRoms()) {
+                        if (c.i1 != 0) board_.sendMidiNoteOn(ch, n, 102);
+                        if (c.i1 == 0) board_.sendMidiNoteOff(ch, n);
+                    }
+                    if (!board_.hasRoms()) {
+                        if (c.i1 != 0) standalone_.noteOn(n, 102);
+                        if (c.i1 == 0) standalone_.noteOff(n);
+                    }
+                    midiActiveNotes_[size_t(n)] = (c.i1 != 0);
                 }
                 break;
             }
-            case UiCmd::Type::Panic: {
-                board_.releaseAllLocalKeys();
-                midiActiveNotes_.fill(false);
-                if (board_.hasRoms()) {
-                    const uint8_t cc123[3] = { 0xB0, 0x7B, 0x00 };
-                    const uint8_t cc120[3] = { 0xB0, 0x78, 0x00 };
-                    board_.sendMidiBytes(cc123, 3);
-                    board_.sendMidiBytes(cc120, 3);
-                }
-                safetyLimiter_.reset();
-                setToastLocked("All Notes Off", 2.0);
+            case UiCmd::Type::Panic:
+                sendPanicLocked();
                 break;
-            }
         }
     }
 }
 
-void OpenJX8PProcessor::syncApvtsToBoardLocked() {
-    const auto& specs = pg800Specs();
+void OpenJX8PProcessor::syncApvtsToEngineLocked() {
+    const auto& specs = jx8p::toneParamSpecs();
     for (size_t i = 0; i < specs.size(); ++i) {
-        const int v = std::clamp(static_cast<int>(std::lround(midiCc_.valueFor(specs[i].id))), 0, 127);
-        if (v != lastPg800Val_[i]) {
-            lastPg800Val_[i] = v;
-            board_.setWorkRamParam(specs[i].paramId, static_cast<uint8_t>(v));
-            if (board_.hasRoms())
-                board_.sendPg800Param(specs[i].paramId, static_cast<uint8_t>(v));
+        const int v = std::clamp(int(std::lround(midiCc_.valueFor(specs[i].apvtsId))), 0, 127);
+        if (v != lastToneVal_[i]) {
+            lastToneVal_[i] = v;
+            board_.setWorkRamParam(specs[i].paramIndex, uint8_t(v));
+            standalone_.setToneParam(specs[i].paramIndex, uint8_t(v));
+            if (board_.hasRoms()) board_.sendPg800Param(specs[i].paramIndex, uint8_t(v));
             patchDirty_.store(true, std::memory_order_relaxed);
         }
     }
-}
 
-void OpenJX8PProcessor::syncBoardToApvtsLocked() {
-    const auto& specs = pg800Specs();
-    for (size_t i = 0; i < specs.size(); ++i) {
-        const int v = board_.hasRoms()
-            ? static_cast<int>(board_.getCurrentParamValue(specs[i].paramId))
-            : specs[i].defVal;
-        lastPg800Val_[i] = v;
-        setParamSynced(apvts, specs[i].id, static_cast<float>(v));
+    const float pt = std::clamp(midiCc_.valueFor("porta_time"), 0.0f, 1.0f);
+    if (std::abs(pt - lastPortaTimeApvts_) > 0.002f) {
+        lastPortaTimeApvts_ = pt;
+        board_.setPortamentoTime(pt);
+        standalone_.setPortamentoTime(pt);
+    }
+    const float es = std::clamp(midiCc_.valueFor("edit_slider"), 0.0f, 1.0f);
+    if (std::abs(es - lastEditSliderApvts_) > 0.002f) {
+        lastEditSliderApvts_ = es;
+        board_.setEditSlider(es);
+        standalone_.setEditSlider(es);
+    }
+    const float at = std::clamp(midiCc_.valueFor("aftertouch"), 0.0f, 1.0f);
+    if (std::abs(at - lastAftertouchApvts_) > 0.002f) {
+        lastAftertouchApvts_ = at;
+        board_.setAftertouch(at);
+        standalone_.setAftertouchSlider(at);
+    }
+    const int br = std::clamp(int(std::lround(midiCc_.valueFor("bend_range"))), 0, 3);
+    if (br != lastBendRangeApvts_) {
+        lastBendRangeApvts_ = br;
+        board_.setBendRangeIndex(br);
+        standalone_.setBendRangeIndex(br);
+    }
+    const bool po = midiCc_.valueFor("porta_on") > 0.5f;
+    if (po != lastPortaOnApvts_) {
+        lastPortaOnApvts_ = po;
+        board_.setPortamentoOn(po);
+        standalone_.setPortamentoOn(po);
+    }
+    const int ka = std::clamp(int(std::lround(midiCc_.valueFor("key_assign_mode"))), 0, 5);
+    if (ka != lastKeyAssignApvts_) {
+        lastKeyAssignApvts_ = ka;
+        standalone_.setKeyAssignMode(ka);
+    }
+    const int am = std::clamp(int(std::lround(midiCc_.valueFor("aftertouch_mode"))), 0, 3);
+    if (am != lastAtModeApvts_) {
+        lastAtModeApvts_ = am;
+        standalone_.setAftertouchMode(am);
+    }
+    const int bl = std::clamp(int(std::lround(midiCc_.valueFor("bend_lfo_depth"))), 0, 127);
+    if (bl != lastBendLfoApvts_) {
+        lastBendLfoApvts_ = bl;
+        standalone_.setBendLfoDepth(uint8_t(bl));
+    }
+    const int ud = std::clamp(int(std::lround(midiCc_.valueFor("unison_detune"))), 0, 127);
+    if (ud != lastUniDetuneApvts_) {
+        lastUniDetuneApvts_ = ud;
+        standalone_.setUnisonDetune(uint8_t(ud));
+    }
+    const float mt = std::clamp(midiCc_.valueFor("master_tune"), 436.0f, 448.0f);
+    if (std::abs(mt - lastMasterTuneApvts_) > 0.05f) {
+        lastMasterTuneApvts_ = mt;
+        standalone_.setMasterTuneHz(double(mt));
     }
 }
 
-void OpenJX8PProcessor::emitMidiClockIfNeededLocked(int numSamples, double bpm, bool playing) {
+OpenJX8PProcessor::ApvtsSyncBundle OpenJX8PProcessor::captureEngineToApvtsLocked() {
+    ApvtsSyncBundle b;
+    const auto& specs = jx8p::toneParamSpecs();
+    const bool useRom = board_.hasRoms();
+    for (size_t i = 0; i < specs.size(); ++i) {
+        const int v = useRom ? int(board_.getCurrentParamValue(specs[i].paramIndex))
+                             : int(standalone_.getToneParam(specs[i].paramIndex));
+        b.toneVals[i] = v;
+        lastToneVal_[i] = v;
+    }
+    b.bendRange = useRom ? board_.getBendRangeIndex() : standalone_.getBendRangeIndex();
+    b.portaOn = useRom ? board_.getPortamentoOn() : standalone_.getPortamentoOn();
+    b.portaTime = useRom ? board_.getPortamentoTime() : standalone_.getPortamentoTime();
+    b.editSlider = useRom ? board_.getEditSlider() : standalone_.getEditSlider();
+    b.aftertouch = useRom ? board_.getAftertouch() : standalone_.getAftertouchSlider();
+    b.keyAssign = useRom ? jx8p::keyAssignHwCodeToIndex(board_.getKeyAssignMode()) : standalone_.getKeyAssignMode();
+    b.atMode = standalone_.getAftertouchMode();
+    b.bendLfo = int(standalone_.getBendLfoDepth());
+    b.uniDetune = int(standalone_.getUnisonDetune());
+    b.masterTuneHz = float(standalone_.getMasterTuneHz());
+
+    lastBendRangeApvts_ = b.bendRange;
+    lastPortaOnApvts_ = b.portaOn;
+    lastPortaTimeApvts_ = b.portaTime;
+    lastEditSliderApvts_ = b.editSlider;
+    lastAftertouchApvts_ = b.aftertouch;
+    lastKeyAssignApvts_ = b.keyAssign;
+    lastAtModeApvts_ = b.atMode;
+    lastBendLfoApvts_ = b.bendLfo;
+    lastUniDetuneApvts_ = b.uniDetune;
+    lastMasterTuneApvts_ = b.masterTuneHz;
+    return b;
+}
+
+void OpenJX8PProcessor::applyApvtsBundleUnlocked(const ApvtsSyncBundle& b, bool preserveLocked) {
+    const auto& specs = jx8p::toneParamSpecs();
+    for (size_t i = 0; i < specs.size(); ++i) {
+        if (preserveLocked && midiCc_.isLocked(specs[i].apvtsId)) continue;
+        setParamSynced(apvts, specs[i].apvtsId, float(b.toneVals[i]));
+    }
+    if (!preserveLocked || !midiCc_.isLocked("bend_range")) setParamSynced(apvts, "bend_range", float(b.bendRange));
+    if (!preserveLocked || !midiCc_.isLocked("porta_on")) setParamSynced(apvts, "porta_on", b.portaOn ? 1.0f : 0.0f);
+    if (!preserveLocked || !midiCc_.isLocked("porta_time")) setParamSynced(apvts, "porta_time", b.portaTime);
+    if (!preserveLocked || !midiCc_.isLocked("edit_slider")) setParamSynced(apvts, "edit_slider", b.editSlider);
+    if (!preserveLocked || !midiCc_.isLocked("aftertouch")) setParamSynced(apvts, "aftertouch", b.aftertouch);
+    if (!preserveLocked || !midiCc_.isLocked("key_assign_mode")) setParamSynced(apvts, "key_assign_mode", float(b.keyAssign));
+    if (!preserveLocked || !midiCc_.isLocked("aftertouch_mode")) setParamSynced(apvts, "aftertouch_mode", float(b.atMode));
+    if (!preserveLocked || !midiCc_.isLocked("bend_lfo_depth")) setParamSynced(apvts, "bend_lfo_depth", float(b.bendLfo));
+    if (!preserveLocked || !midiCc_.isLocked("unison_detune")) setParamSynced(apvts, "unison_detune", float(b.uniDetune));
+    if (!preserveLocked || !midiCc_.isLocked("master_tune")) setParamSynced(apvts, "master_tune", b.masterTuneHz);
+}
+
+void OpenJX8PProcessor::emitMidiClockIfNeededLocked(int numSamples, double bpm, bool playing, bool forwardClock) {
+    if (!forwardClock || !board_.hasRoms()) {
+        hostWasPlaying_ = playing;
+        return;
+    }
     if (playing && !hostWasPlaying_) {
         const uint8_t start = 0xFA;
         board_.sendMidiBytes(&start, 1);
         midiClockPhase_ = 0.0;
-    } else if (!playing && hostWasPlaying_) {
+    }
+    if (!playing && hostWasPlaying_) {
         const uint8_t stop = 0xFC;
         board_.sendMidiBytes(&stop, 1);
     }
@@ -301,12 +740,158 @@ void OpenJX8PProcessor::emitMidiClockIfNeededLocked(int numSamples, double bpm, 
 
     const double safeBpm = std::clamp(std::isfinite(bpm) ? bpm : 120.0, 20.0, 300.0);
     const double clocksPerSample = (safeBpm * 24.0) / (60.0 * sampleRate_);
-    midiClockPhase_ += clocksPerSample * static_cast<double>(numSamples);
+    midiClockPhase_ += clocksPerSample * double(numSamples);
     while (midiClockPhase_ >= 1.0) {
         const uint8_t clk = 0xF8;
         board_.sendMidiBytes(&clk, 1);
         midiClockPhase_ -= 1.0;
     }
+}
+
+void OpenJX8PProcessor::sendMidiToActiveEngineLocked(const juce::MidiMessage& msg, const suite::RtSettings& rt) {
+    const uint8_t* raw = msg.getRawData();
+    const int sz = msg.getRawDataSize();
+    if (sz <= 0) return;
+
+    if (msg.isSysEx()) {
+        if (board_.hasRoms()) {
+            board_.sendMidiBytes(raw, size_t(sz));
+            return;
+        }
+        const auto parsed = jx8p::JX8PSysex::parseBuffer(raw, size_t(sz), true);
+        if (!parsed.tones.empty()) {
+            standalone_.loadTone59(parsed.tones.back(), standalone_.getActiveBank(), standalone_.getActiveToneNum());
+            board_.restoreEditTone59(parsed.tones.back());
+        }
+        return;
+    }
+
+    if (rt.midiChannelFilter > 0 && msg.getChannel() != rt.midiChannelFilter) return;
+
+    if (msg.isPitchWheel()) {
+        const float bp = std::clamp((float(msg.getPitchWheelValue()) - 8192.0f) / 8192.0f, -1.0f, 1.0f);
+        board_.setPitchBend(bp);
+        standalone_.setPitchBend(bp);
+        if (board_.hasRoms()) board_.sendMidiBytes(raw, size_t(sz));
+        return;
+    }
+
+    if (msg.isChannelPressure()) {
+        const float rawAt = float(msg.getChannelPressureValue()) / 127.0f;
+        const float shaped = suite::shapeCurve01(rawAt, rt.aftertouchCurve);
+        standalone_.setChannelPressure(shaped);
+        if (board_.hasRoms()) {
+            const uint8_t cp[2] = { raw[0], uint8_t(std::lround(shaped * 127.0f)) };
+            board_.sendMidiBytes(cp, 2);
+        }
+        return;
+    }
+
+    if (msg.isController()) {
+        const int cc = msg.getControllerNumber();
+        const int val = msg.getControllerValue();
+        if (cc == 120 || cc == 123) {
+            sendPanicLocked();
+            if (board_.hasRoms()) board_.sendMidiBytes(raw, size_t(sz));
+            return;
+        }
+        if (cc == 121) {
+            modWheelNorm_ = 0.0f;
+            board_.setPitchBend(0.0f);
+            board_.setModTrigger(false);
+            board_.setHoldPedal(false);
+            standalone_.resetAllControllers();
+            midiCc_.clearPerformance();
+            if (board_.hasRoms()) board_.sendMidiBytes(raw, size_t(sz));
+            return;
+        }
+        if (cc == 1) {
+            modWheelNorm_ = std::clamp(float(val) / 127.0f, 0.0f, 1.0f);
+            standalone_.setModWheel(modWheelNorm_);
+            if (board_.hasRoms()) board_.sendMidiBytes(raw, size_t(sz));
+            return;
+        }
+        if (cc == 7) {
+            standalone_.setMidiVolume(float(val) / 127.0f);
+            if (board_.hasRoms()) board_.sendMidiBytes(raw, size_t(sz));
+            return;
+        }
+        if (cc == 64) {
+            const int effVal = rt.sustainInverted ? (127 - val) : val;
+            const bool down = effVal >= 64;
+            board_.setHoldPedal(down);
+            standalone_.setHoldPedal(down);
+            if (board_.hasRoms()) {
+                const uint8_t sus[3] = { raw[0], 64u, uint8_t(effVal & 0x7F) };
+                board_.sendMidiBytes(sus, 3);
+            }
+            return;
+        }
+        if (midiCc_.applyCc(cc, val)) return;
+        if (board_.hasRoms()) board_.sendMidiBytes(raw, size_t(sz));
+        return;
+    }
+
+    if (msg.isProgramChange()) {
+        if (rt.ignoreProgramChange) return;
+        midiCc_.clearPerformance();
+        if (board_.hasRoms()) {
+            board_.sendMidiBytes(raw, size_t(sz));
+            return;
+        }
+        const int pc = msg.getProgramChangeNumber();
+        const int slot = pc & 0x1F;
+        if (pc < 32) {
+            standalone_.loadTone59(internalSramTones_[size_t(slot)], 1, uint8_t(slot));
+            return;
+        }
+        if (pc < 64) {
+            standalone_.loadTone59(cartSramTones_[size_t(slot)], 0, uint8_t(slot));
+            return;
+        }
+        if (pc < 96 && !bundledBanks_.empty() && size_t(slot) < bundledBanks_[0].tones.size()) {
+            standalone_.loadTone59(bundledBanks_[0].tones[size_t(slot)], 2, uint8_t(slot));
+            return;
+        }
+        if (pc >= 96 && bundledBanks_.size() > 1 && size_t(slot) < bundledBanks_[1].tones.size()) {
+            standalone_.loadTone59(bundledBanks_[1].tones[size_t(slot)], 3, uint8_t(slot));
+        }
+        return;
+    }
+
+    if (msg.isNoteOn()) {
+        const int rawNote = std::clamp(msg.getNoteNumber(), 0, 127);
+        const int note = suite::applyScaleLock(rawNote, rt.scaleLockRoot,
+                                               static_cast<suite::ScaleLockType>(rt.scaleLockType));
+        const uint8_t vel = uint8_t(suite::shapeVelocity127(msg.getVelocity(), rt.velocityCurve));
+        mappedNoteForInput_[size_t(rawNote)] = int8_t(note);
+        if (board_.hasRoms()) {
+            const uint8_t shaped[3] = { raw[0], uint8_t(note & 0x7F), vel };
+            board_.sendMidiBytes(shaped, 3);
+        }
+        if (!board_.hasRoms()) standalone_.noteOn(note, int(vel));
+        midiActiveNotes_[size_t(note)] = (vel > 0);
+        return;
+    }
+
+    if (msg.isNoteOff()) {
+        const int rawNote = std::clamp(msg.getNoteNumber(), 0, 127);
+        int note = int(mappedNoteForInput_[size_t(rawNote)]);
+        if (note < 0) {
+            note = suite::applyScaleLock(rawNote, rt.scaleLockRoot,
+                                         static_cast<suite::ScaleLockType>(rt.scaleLockType));
+        }
+        mappedNoteForInput_[size_t(rawNote)] = -1;
+        if (board_.hasRoms()) {
+            const uint8_t shaped[3] = { raw[0], uint8_t(note & 0x7F), raw[2] };
+            board_.sendMidiBytes(shaped, 3);
+        }
+        if (!board_.hasRoms()) standalone_.noteOff(note);
+        if (note >= 0 && note < 128) midiActiveNotes_[size_t(note)] = false;
+        return;
+    }
+
+    if (board_.hasRoms()) board_.sendMidiBytes(raw, size_t(sz));
 }
 
 void OpenJX8PProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages) {
@@ -315,21 +900,28 @@ void OpenJX8PProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
     buffer.clear();
 
     const int numSamples = buffer.getNumSamples();
-    if (numSamples <= 0 || buffer.getNumChannels() <= 0) return;
+    if (numSamples <= 0 || buffer.getNumChannels() <= 0) {
+        midiMessages.clear();
+        return;
+    }
 
     float* outL = buffer.getWritePointer(0);
     float* outR = buffer.getNumChannels() > 1 ? buffer.getWritePointer(1) : outL;
 
     std::unique_lock<std::mutex> lock(boardMutex_, std::try_to_lock);
-    if (!lock.owns_lock()) return;
+    if (!lock.owns_lock()) {
+        // Bug #3: never leak unconsumed input MIDI back to host output on try_to_lock miss.
+        midiMessages.clear();
+        return;
+    }
 
     const auto rt = rtSettings_.read();
-    const float masterGain = midiCc_.valueFor("master_volume");
-    const bool  turbo      = (midiCc_.valueFor("turbo_midi") > 0.5f) && rt.turboMidi;
+    const float masterGain = std::clamp(midiCc_.valueFor("master_volume"), 0.0f, 1.5f);
+    const bool turbo = (midiCc_.valueFor("turbo_midi") > 0.5f) && rt.turboMidi;
     board_.setTurboSerial(turbo);
 
     drainUiCommandsLocked();
-    syncApvtsToBoardLocked();
+    syncApvtsToEngineLocked();
 
     double hostBpm = 120.0;
     bool hostPlaying = false;
@@ -339,84 +931,35 @@ void OpenJX8PProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
             hostPlaying = pos->getIsPlaying();
         }
     }
-    emitMidiClockIfNeededLocked(numSamples, hostBpm, hostPlaying);
+    emitMidiClockIfNeededLocked(numSamples, hostBpm, hostPlaying, rt.midiClockForward);
 
-    auto handleMidi = [&](const juce::MidiMessage& msg) {
-        const uint8_t* raw = msg.getRawData();
-        const int sz = msg.getRawDataSize();
-        if (sz <= 0) return;
-        if (msg.isSysEx()) {
-            board_.sendMidiBytes(raw, static_cast<size_t>(sz));
+    auto renderSlice = [&](int start, int count) {
+        if (count <= 0) return;
+        if (board_.hasRoms()) {
+            board_.processAudio(outL + start, outR + start, count, 1.0f);
             return;
         }
-        if (rt.midiChannelFilter > 0 && msg.getChannel() != rt.midiChannelFilter)
-            return;
-        if (msg.isController()) {
-            const int cc = msg.getControllerNumber();
-            const int val = msg.getControllerValue();
-            if (cc == 120 || cc == 123) {
-                midiActiveNotes_.fill(false);
-                board_.sendMidiBytes(raw, static_cast<size_t>(sz));
-                if (cc == 120) safetyLimiter_.reset();
-                return;
-            }
-            if (cc == 121) {
-                board_.setPitchBend(0.0f);
-                board_.setModTrigger(false);
-                board_.setHoldPedal(false);
-                midiCc_.clearPerformance();
-                board_.sendMidiBytes(raw, static_cast<size_t>(sz));
-                return;
-            }
-            if (cc == 64 && rt.sustainInverted) {
-                uint8_t inv[3] = { raw[0], 64u, static_cast<uint8_t>(127 - val) };
-                board_.sendMidiBytes(inv, 3);
-                return;
-            }
-            if (midiCc_.applyCc(cc, val)) return;
-            board_.sendMidiBytes(raw, static_cast<size_t>(sz));
-            return;
-        }
-        if (msg.isProgramChange()) {
-            if (rt.ignoreProgramChange) return;
-            midiCc_.clearPerformance();
-            board_.sendMidiBytes(raw, static_cast<size_t>(sz));
-            return;
-        }
-        if (msg.isNoteOn()) {
-            const int note = suite::applyScaleLock(msg.getNoteNumber(), rt.scaleLockRoot,
-                                                   static_cast<suite::ScaleLockType>(rt.scaleLockType));
-            const uint8_t vel = static_cast<uint8_t>(suite::shapeVelocity127(msg.getVelocity(), rt.velocityCurve));
-            uint8_t shaped[3] = { raw[0], static_cast<uint8_t>(note & 0x7F), vel };
-            board_.sendMidiBytes(shaped, 3);
-            if (note >= 0 && note < 128) midiActiveNotes_[static_cast<size_t>(note)] = (vel > 0);
-            return;
-        }
-        if (msg.isNoteOff()) {
-            const int note = suite::applyScaleLock(msg.getNoteNumber(), rt.scaleLockRoot,
-                                                   static_cast<suite::ScaleLockType>(rt.scaleLockType));
-            uint8_t shaped[3] = { raw[0], static_cast<uint8_t>(note & 0x7F), raw[2] };
-            board_.sendMidiBytes(shaped, 3);
-            if (note >= 0 && note < 128) midiActiveNotes_[static_cast<size_t>(note)] = false;
-            return;
-        }
-        board_.sendMidiBytes(raw, static_cast<size_t>(sz));
+        standalone_.processAudio(outL + start, outR + start, count, 1.0f);
     };
 
     int cursor = 0;
     for (const auto metadata : midiMessages) {
         const int evPos = std::clamp(metadata.samplePosition, cursor, numSamples);
         if (evPos > cursor) {
-            board_.processAudio(outL + cursor, outR + cursor, evPos - cursor, masterGain);
+            renderSlice(cursor, evPos - cursor);
             cursor = evPos;
         }
-        handleMidi(metadata.getMessage());
+        sendMidiToActiveEngineLocked(metadata.getMessage(), rt);
     }
-    if (cursor < numSamples)
-        board_.processAudio(outL + cursor, outR + cursor, numSamples - cursor, masterGain);
+    if (cursor < numSamples) renderSlice(cursor, numSamples - cursor);
 
-    // Master Volume + Safety Limiter
-    safetyLimiter_.setMasterVolumeDb(rt.masterVolumeDb);
+    // Apply unified master_volume strictly ONCE before SafetyLimiter.
+    for (int i = 0; i < numSamples; ++i) {
+        outL[i] *= masterGain;
+        if (outR != outL) outR[i] *= masterGain;
+    }
+
+    safetyLimiter_.setMasterVolumeDb(0.0f);
     safetyLimiter_.setMode(static_cast<suite::SafetyLimiter::Mode>(rt.limiterMode));
     safetyLimiter_.setCeilingDb(rt.limiterCeilingDb);
     safetyLimiter_.process(outL, outR, numSamples);
@@ -426,11 +969,9 @@ void OpenJX8PProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
     const float* tapPtrs[2] = { outL, outR };
     bridge.tapAudioBlock(tapPtrs, 2, numSamples);
 
-    // Zero-allocation streaming MIDI Out framing (SysEx + realtime + channel messages)
     midiMessages.clear();
     uint8_t txByte = 0;
-    while (board_.popMidiOutByte(txByte))
-        midiOutFramer_.pushByteToMidiBuffer(txByte, 0, midiMessages);
+    while (board_.popMidiOutByte(txByte)) midiOutFramer_.pushByteToMidiBuffer(txByte, 0, midiMessages);
 
     const float pL = buffer.getMagnitude(0, 0, numSamples);
     const float pR = buffer.getNumChannels() > 1 ? buffer.getMagnitude(1, 0, numSamples) : pL;
@@ -443,71 +984,118 @@ void OpenJX8PProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
     }
 
     const auto t1 = std::chrono::steady_clock::now();
-    const double blockUs = (static_cast<double>(numSamples) / sampleRate_) * 1e6;
+    const double blockUs = (double(numSamples) / sampleRate_) * 1e6;
     const double spentUs = std::chrono::duration<double, std::micro>(t1 - t0).count();
-    const float instantPct = (blockUs > 1.0) ? static_cast<float>(std::clamp(spentUs / blockUs * 100.0, 0.0, 100.0)) : 0.0f;
+    const float instantPct = (blockUs > 1.0) ? float(std::clamp(spentUs / blockUs * 100.0, 0.0, 100.0)) : 0.0f;
     lastCpuPct_ = 0.85f * lastCpuPct_ + 0.15f * instantPct;
 
     refreshSnapshotLocked();
 }
 
 int OpenJX8PProcessor::getCurrentProgram() {
-    std::lock_guard<std::mutex> lock(boardMutex_);
-    const uint8_t bank = board_.getActiveBank();
-    const uint8_t tone = board_.getActiveToneNum() & 0x1F;
-    if (bank == 2) return int(tone);
-    if (bank == 3) return 32 + int(tone);
-    if (bank == 1) return 64 + int(tone);
-    return int(tone);
+    // Lock-free read via TripleBuffer snapshot (Bug #2).
+    return snapPodBuf_.read().currentProgram;
 }
 
 void OpenJX8PProcessor::setCurrentProgram(int index) {
     const int idx = std::clamp(index, 0, 95);
+    ApvtsSyncBundle bundle;
     {
         std::lock_guard<std::mutex> lock(boardMutex_);
-        if (!board_.hasRoms()) return;
-        board_.selectProgram(idx);
-        syncBoardToApvtsLocked();
+        if (board_.hasRoms()) {
+            board_.selectProgram(idx);
+            const int bankIdx = idx / 32;
+            activeBankSlot_ = idx % 32;
+            activeBankId_ = (bankIdx == 0) ? "preset_a" : (bankIdx == 1 ? "preset_b" : "internal");
+            activeBankName_ = (bankIdx == 0) ? "Factory Preset A" : (bankIdx == 1 ? "Factory Preset B" : "Factory Internal");
+            activePatchUri_ = activeBankId_ + "::" + juce::String::formatted("%02d", activeBankSlot_ + 1);
+        }
+        if (!board_.hasRoms()) {
+            const int bankIdx = idx / 32;
+            const int slot = idx % 32;
+            if (bankIdx == 0 && !bundledBanks_.empty() && size_t(slot) < bundledBanks_[0].tones.size()) {
+                standalone_.loadTone59(bundledBanks_[0].tones[size_t(slot)], 2, uint8_t(slot));
+                board_.restoreEditTone59(bundledBanks_[0].tones[size_t(slot)]);
+                activeBankId_ = "preset_a";
+                activeBankName_ = "Factory Preset A";
+            }
+            if (bankIdx == 1 && bundledBanks_.size() > 1 && size_t(slot) < bundledBanks_[1].tones.size()) {
+                standalone_.loadTone59(bundledBanks_[1].tones[size_t(slot)], 3, uint8_t(slot));
+                board_.restoreEditTone59(bundledBanks_[1].tones[size_t(slot)]);
+                activeBankId_ = "preset_b";
+                activeBankName_ = "Factory Preset B";
+            }
+            if (bankIdx == 2) {
+                standalone_.loadTone59(internalSramTones_[size_t(slot)], 1, uint8_t(slot));
+                board_.restoreEditTone59(internalSramTones_[size_t(slot)]);
+                activeBankId_ = "internal";
+                activeBankName_ = "Factory Internal";
+            }
+            activeBankSlot_ = slot;
+            activePatchUri_ = activeBankId_ + "::" + juce::String::formatted("%02d", slot + 1);
+        }
+        bundle = captureEngineToApvtsLocked();
+        refreshSnapshotLocked();
+    }
+    applyApvtsBundleUnlocked(bundle, true);
+    {
+        std::lock_guard<std::mutex> lock(boardMutex_);
+        syncApvtsToEngineLocked();
         refreshSnapshotLocked();
     }
     patchDirty_.store(false, std::memory_order_relaxed);
+    pushUndoCheckpoint("program");
     updateHostDisplay(ChangeDetails().withProgramChanged(true).withNonParameterStateChanged(true));
     lastSession_.markDirty();
 }
 
 const juce::String OpenJX8PProcessor::getProgramName(int index) {
+    const int idx = std::clamp(index, 0, 95);
+    const int bankIdx = idx / 32;
+    const int slot = idx % 32;
+    if (bankIdx == 0 && !bundledBanks_.empty() && size_t(slot) < bundledBanks_[0].tones.size()) {
+        return juce::String::formatted("PA-%02d ", slot + 1)
+             + juce::String(jx8p::JX8PSysex::toneNameString(bundledBanks_[0].tones[size_t(slot)]));
+    }
+    if (bankIdx == 1 && bundledBanks_.size() > 1 && size_t(slot) < bundledBanks_[1].tones.size()) {
+        return juce::String::formatted("PB-%02d ", slot + 1)
+             + juce::String(jx8p::JX8PSysex::toneNameString(bundledBanks_[1].tones[size_t(slot)]));
+    }
     std::lock_guard<std::mutex> lock(boardMutex_);
-    return juce::String(board_.getProgramName(index));
+    if (board_.hasRoms()) return juce::String(board_.getProgramName(idx));
+    return juce::String::formatted("I-%02d ", slot + 1)
+         + juce::String(jx8p::JX8PSysex::toneNameString(internalSramTones_[size_t(slot)]));
 }
 
 void OpenJX8PProcessor::getStateInformation(juce::MemoryBlock& destData) {
-    // Clean v2 parent <OpenJX8PState> separating hwStateB64/romPath/editTone from APVTS XML!
     juce::ValueTree root("OpenJX8PState");
-    root.setProperty("version", 2, nullptr);
+    root.setProperty("version", 3, nullptr);
     root.addChild(apvts.copyState(), -1, nullptr);
 
     std::vector<uint8_t> hwBlob;
-    std::array<uint8_t, 59> editTone{};
+    jx8p::Tone59 editTone{};
     {
         std::lock_guard<std::mutex> lock(boardMutex_);
         hwBlob = board_.saveState();
-        editTone = board_.captureEditTone59();
+        editTone = board_.hasRoms() ? board_.captureEditTone59() : standalone_.currentTone();
         root.setProperty("romPath", loadedRomPath_, nullptr);
+        root.setProperty("activeBankId", activeBankId_, nullptr);
+        root.setProperty("activeBankName", activeBankName_, nullptr);
+        root.setProperty("activeBankSlot", activeBankSlot_, nullptr);
+        root.setProperty("activePatchUri", activePatchUri_, nullptr);
         root.setProperty("editorWidth", savedEditorW_.load(std::memory_order_relaxed), nullptr);
         root.setProperty("editorHeight", savedEditorH_.load(std::memory_order_relaxed), nullptr);
+        root.setProperty("pg800Expanded", pg800Expanded_.load(std::memory_order_relaxed), nullptr);
     }
     if (!hwBlob.empty())
         root.setProperty("hwStateB64", juce::Base64::toBase64(hwBlob.data(), hwBlob.size()), nullptr);
     root.setProperty("editTone59B64", juce::Base64::toBase64(editTone.data(), editTone.size()), nullptr);
 
     midiCc_.writeState(root);
-    if (auto abXml = abSlots_.toXml())
-        root.addChild(juce::ValueTree::fromXml(*abXml), -1, nullptr);
-    if (auto extXml = extSettings_.toXml())
-        root.addChild(juce::ValueTree::fromXml(*extXml), -1, nullptr);
+    if (auto abXml = abSlots_.toXml()) root.addChild(juce::ValueTree::fromXml(*abXml), -1, nullptr);
+    if (auto extXml = extSettings_.toXml()) root.addChild(juce::ValueTree::fromXml(*extXml), -1, nullptr);
 
-    if (auto xml = root.createXml())
-        copyXmlToBinary(*xml, destData);
+    if (auto xml = root.createXml()) copyXmlToBinary(*xml, destData);
 }
 
 void OpenJX8PProcessor::setStateInformation(const void* data, int sizeInBytes) {
@@ -521,31 +1109,23 @@ void OpenJX8PProcessor::setStateInformation(const void* data, int sizeInBytes) {
         juce::ValueTree root = juce::ValueTree::fromXml(*xml);
         if (!root.isValid()) return;
 
-        bool prevLock = false;
-        float prevMasterDb = 0.0f;
-        int prevLimiterMode = 0;
-        float prevCeilingDb = -0.3f;
-        {
-            std::lock_guard<std::mutex> lock(boardMutex_);
-            prevLock = extSettings_.rt.lockMasterSection;
-            prevMasterDb = extSettings_.rt.masterVolumeDb;
-            prevLimiterMode = extSettings_.rt.limiterMode;
-            prevCeilingDb = extSettings_.rt.limiterCeilingDb;
+        // Preserve any per-param locked values before replacing APVTS state.
+        std::vector<std::pair<juce::RangedAudioParameter*, float>> preserved;
+        for (auto* p : getParameters()) {
+            auto* ranged = dynamic_cast<juce::RangedAudioParameter*>(p);
+            if (ranged != nullptr && midiCc_.isLocked(ranged->getParameterID()))
+                preserved.emplace_back(ranged, ranged->getValue());
         }
-        auto* masterVolParam = apvts.getParameter("master_volume");
-        const float prevMasterVolNorm = masterVolParam != nullptr ? masterVolParam->getValue() : 0.8f;
 
         if (isLegacyV1) {
-            // Backward-compatible v1 blob: strip hwStateB64 before loading into APVTS
             juce::ValueTree cleanParams = root.createCopy();
             cleanParams.removeProperty("hwStateB64", nullptr);
             apvts.replaceState(cleanParams);
-        } else {
+        }
+        if (!isLegacyV1) {
             if (auto paramsTree = root.getChildWithName(apvts.state.getType()); paramsTree.isValid())
                 apvts.replaceState(paramsTree.createCopy());
         }
-        if (prevLock && masterVolParam != nullptr)
-            masterVolParam->setValueNotifyingHost(prevMasterVolNorm);
 
         const juce::String savedRom = root.getProperty("romPath").toString();
         if (savedRom.isNotEmpty() && savedRom != loadedRomPath_) {
@@ -556,6 +1136,9 @@ void OpenJX8PProcessor::setStateInformation(const void* data, int sizeInBytes) {
         const juce::String b64 = isLegacyV1 ? xml->getStringAttribute("hwStateB64")
                                             : root.getProperty("hwStateB64").toString();
         const juce::String editB64 = root.getProperty("editTone59B64").toString();
+
+        ApvtsSyncBundle legacyBundle;
+        bool needLegacySync = false;
         {
             std::lock_guard<std::mutex> lock(boardMutex_);
             if (b64.isNotEmpty()) {
@@ -563,27 +1146,34 @@ void OpenJX8PProcessor::setStateInformation(const void* data, int sizeInBytes) {
                 if (mb.fromBase64Encoding(b64) && mb.getSize() > 0)
                     board_.loadState(static_cast<const uint8_t*>(mb.getData()), mb.getSize());
             }
+            if (root.hasProperty("activeBankId")) activeBankId_ = root.getProperty("activeBankId").toString();
+            if (root.hasProperty("activeBankName")) activeBankName_ = root.getProperty("activeBankName").toString();
+            if (root.hasProperty("activeBankSlot")) activeBankSlot_ = int(root.getProperty("activeBankSlot"));
+            if (root.hasProperty("activePatchUri")) activePatchUri_ = root.getProperty("activePatchUri").toString();
+
             if (editB64.isNotEmpty()) {
                 juce::MemoryOutputStream mos;
                 if (juce::Base64::convertFromBase64(mos, editB64) && mos.getDataSize() == 59) {
-                    std::array<uint8_t, 59> t{};
+                    jx8p::Tone59 t{};
                     std::memcpy(t.data(), mos.getData(), 59);
-                    board_.restoreEditTone59(t);
-                }
-            }
-            if (isLegacyV1) {
-                if (board_.hasRoms()) syncBoardToApvtsLocked();
-            } else {
-                const auto& specs = pg800Specs();
-                for (size_t i = 0; i < specs.size(); ++i) {
-                    const int v = std::clamp(
-                        static_cast<int>(std::lround(apvts.getRawParameterValue(specs[i].id)->load())), 0, 127);
-                    lastPg800Val_[i] = v;
-                    board_.setWorkRamParam(specs[i].paramId, static_cast<uint8_t>(v));
+                    jx8p::JX8PSysex::sanitizeTone59(t);
+                    standalone_.loadTone59(t, standalone_.getActiveBank(), uint8_t(activeBankSlot_ & 0x1F));
+                    board_.pushTone59ToHardware(t);
                 }
             }
 
+            if (isLegacyV1 && board_.hasRoms()) {
+                legacyBundle = captureEngineToApvtsLocked();
+                needLegacySync = true;
+            }
             if (!isLegacyV1) {
+                const auto& specs = jx8p::toneParamSpecs();
+                for (size_t i = 0; i < specs.size(); ++i) {
+                    const int v = std::clamp(int(std::lround(apvts.getRawParameterValue(specs[i].apvtsId)->load())), 0, 127);
+                    lastToneVal_[i] = v;
+                    board_.setWorkRamParam(specs[i].paramIndex, uint8_t(v));
+                    standalone_.setToneParam(specs[i].paramIndex, uint8_t(v));
+                }
                 midiCc_.restoreState(root);
                 if (auto abTree = root.getChildWithName("OpenAMAbCompare"); abTree.isValid()) {
                     if (auto abXml = abTree.createXml()) abSlots_.fromXml(abXml.get());
@@ -592,12 +1182,6 @@ void OpenJX8PProcessor::setStateInformation(const void* data, int sizeInBytes) {
                     if (auto extXml = extTree.createXml()) {
                         suite::ExtendedSettings restored;
                         restored.fromXml(extXml.get());
-                        if (prevLock) {
-                            restored.rt.lockMasterSection = true;
-                            restored.rt.masterVolumeDb = prevMasterDb;
-                            restored.rt.limiterMode = prevLimiterMode;
-                            restored.rt.limiterCeilingDb = prevCeilingDb;
-                        }
                         extSettings_ = restored;
                         rtSettings_.publish(extSettings_.rt);
                     }
@@ -606,7 +1190,17 @@ void OpenJX8PProcessor::setStateInformation(const void* data, int sizeInBytes) {
                     savedEditorW_.store(int(root.getProperty("editorWidth")), std::memory_order_relaxed);
                 if (root.hasProperty("editorHeight"))
                     savedEditorH_.store(int(root.getProperty("editorHeight")), std::memory_order_relaxed);
+                if (root.hasProperty("pg800Expanded"))
+                    pg800Expanded_.store(bool(root.getProperty("pg800Expanded")), std::memory_order_relaxed);
             }
+            refreshSnapshotLocked();
+        }
+
+        if (needLegacySync) applyApvtsBundleUnlocked(legacyBundle, true);
+        if (!preserved.empty()) {
+            for (const auto& [ranged, val] : preserved) ranged->setValueNotifyingHost(val);
+            std::lock_guard<std::mutex> lock(boardMutex_);
+            syncApvtsToEngineLocked();
             refreshSnapshotLocked();
         }
     }
@@ -620,7 +1214,8 @@ bool OpenJX8PProcessor::tryLoadZip(const juce::File& zipFile) {
     juce::ZipFile zf(zipFile);
     if (zf.getNumEntries() <= 0) return false;
 
-    std::vector<uint8_t> romA, romB;
+    std::vector<uint8_t> romA;
+    std::vector<uint8_t> romB;
     for (int i = 0; i < zf.getNumEntries(); ++i) {
         auto* entry = zf.getEntry(i);
         if (!entry) continue;
@@ -629,36 +1224,44 @@ bool OpenJX8PProcessor::tryLoadZip(const juce::File& zipFile) {
         if (!is) continue;
         std::vector<uint8_t> buf(size_t(entry->uncompressedSize));
         if (is->read(buf.data(), int(buf.size())) != int(buf.size())) continue;
-        if (isValidCpuARom(buf.data(), buf.size())) romA = std::move(buf);
-        else if (isValidCpuBRom(buf.data(), buf.size())) romB = std::move(buf);
+        if (isValidCpuARom(buf.data(), buf.size())) {
+            romA = std::move(buf);
+            continue;
+        }
+        if (isValidCpuBRom(buf.data(), buf.size())) romB = std::move(buf);
     }
 
-    if (romA.size() == 16384 && romB.size() == 8192) {
-        std::vector<uint8_t> combined;
-        combined.insert(combined.end(), romA.begin(), romA.end());
-        combined.insert(combined.end(), romB.begin(), romB.end());
-        const std::string sha = suite::sha256Hex(combined.data(), combined.size());
-        const uint32_t crc = suite::crc32(combined.data(), combined.size());
+    if (romA.size() != 16384 || romB.size() != 8192) return false;
+    std::vector<uint8_t> combined;
+    combined.insert(combined.end(), romA.begin(), romA.end());
+    combined.insert(combined.end(), romB.begin(), romB.end());
+    const std::string sha = suite::sha256Hex(combined.data(), combined.size());
+    const uint32_t crc = suite::crc32(combined.data(), combined.size());
 
+    ApvtsSyncBundle bundle;
+    bool loaded = false;
+    {
         std::lock_guard<std::mutex> lock(boardMutex_);
-        if (board_.loadRoms(romA.data(), romA.size(), romB.data(), romB.size())) {
+        loaded = board_.loadRoms(romA.data(), romA.size(), romB.data(), romB.size());
+        if (loaded) {
             loadedRomPath_ = zipFile.getFullPathName();
             romSourceName_ = zipFile.getFileName();
             loadedRomSha256_ = sha;
             loadedRomCrc32_ = crc;
             setToastLocked("Loaded JX-8P v2.1 ROMs from " + romSourceName_, 3.5);
-            syncBoardToApvtsLocked();
+            bundle = captureEngineToApvtsLocked();
             refreshSnapshotLocked();
-            return true;
         }
     }
-    return false;
+    if (loaded) applyApvtsBundleUnlocked(bundle, false);
+    return loaded;
 }
 
 bool OpenJX8PProcessor::tryLoadDirectory(const juce::File& dir) {
     if (!dir.isDirectory()) return false;
 
-    std::vector<uint8_t> romA, romB;
+    std::vector<uint8_t> romA;
+    std::vector<uint8_t> romB;
     juce::String pairName;
     for (const auto& f : dir.findChildFiles(juce::File::findFiles, false, "*")) {
         const auto sz = f.getSize();
@@ -668,7 +1271,9 @@ bool OpenJX8PProcessor::tryLoadDirectory(const juce::File& dir) {
                 romA.assign(static_cast<const uint8_t*>(mb.getData()), static_cast<const uint8_t*>(mb.getData()) + 16384);
                 pairName = f.getFileName();
             }
-        } else if (sz == 8192 && romB.empty()) {
+            continue;
+        }
+        if (sz == 8192 && romB.empty()) {
             juce::MemoryBlock mb;
             if (f.loadFileAsData(mb) && isValidCpuBRom(static_cast<const uint8_t*>(mb.getData()), mb.getSize()))
                 romB.assign(static_cast<const uint8_t*>(mb.getData()), static_cast<const uint8_t*>(mb.getData()) + 8192);
@@ -681,15 +1286,23 @@ bool OpenJX8PProcessor::tryLoadDirectory(const juce::File& dir) {
         const std::string sha = suite::sha256Hex(combined.data(), combined.size());
         const uint32_t crc = suite::crc32(combined.data(), combined.size());
 
-        std::lock_guard<std::mutex> lock(boardMutex_);
-        if (board_.loadRoms(romA.data(), romA.size(), romB.data(), romB.size())) {
-            loadedRomPath_ = dir.getFullPathName();
-            romSourceName_ = pairName;
-            loadedRomSha256_ = sha;
-            loadedRomCrc32_ = crc;
-            setToastLocked("Loaded JX-8P v2.1 ROM pair from " + dir.getFileName(), 3.5);
-            syncBoardToApvtsLocked();
-            refreshSnapshotLocked();
+        ApvtsSyncBundle bundle;
+        bool loaded = false;
+        {
+            std::lock_guard<std::mutex> lock(boardMutex_);
+            loaded = board_.loadRoms(romA.data(), romA.size(), romB.data(), romB.size());
+            if (loaded) {
+                loadedRomPath_ = dir.getFullPathName();
+                romSourceName_ = pairName;
+                loadedRomSha256_ = sha;
+                loadedRomCrc32_ = crc;
+                setToastLocked("Loaded JX-8P v2.1 ROM pair from " + dir.getFileName(), 3.5);
+                bundle = captureEngineToApvtsLocked();
+                refreshSnapshotLocked();
+            }
+        }
+        if (loaded) {
+            applyApvtsBundleUnlocked(bundle, false);
             return true;
         }
     }
@@ -705,10 +1318,12 @@ bool OpenJX8PProcessor::tryLoadDirectory(const juce::File& dir) {
 
 bool OpenJX8PProcessor::autoDiscoverAndLoadRoms() {
     juce::Array<juce::File> searchDirs;
-    searchDirs.add(juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("OpenAM-JX8P/ROMs"));
-    searchDirs.add(juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("OpenAM-JX8P"));
-    searchDirs.add(juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("OpenJX8P/ROMs"));
-    searchDirs.add(juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("OpenJX8P"));
+    const auto docs = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory);
+    searchDirs.add(docs.getChildFile("Alan Marcero/OpenAM-JX8P/ROMs"));
+    searchDirs.add(docs.getChildFile("OpenAM-JX8P/ROMs"));
+    searchDirs.add(docs.getChildFile("OpenAM-JX8P"));
+    searchDirs.add(docs.getChildFile("OpenJX8P/ROMs"));
+    searchDirs.add(docs.getChildFile("OpenJX8P"));
     searchDirs.add(juce::File::getSpecialLocation(juce::File::userHomeDirectory).getChildFile("Downloads"));
     searchDirs.add(juce::File::getSpecialLocation(juce::File::currentExecutableFile).getParentDirectory());
     searchDirs.add(juce::File::getCurrentWorkingDirectory());
@@ -724,9 +1339,9 @@ bool OpenJX8PProcessor::loadRomFromFile(const juce::File& file) {
     if (!file.exists()) return false;
     bool ok = false;
     if (file.isDirectory()) ok = tryLoadDirectory(file);
-    else if (file.hasFileExtension(".zip")) ok = tryLoadZip(file);
-    else if (file.hasFileExtension(".syx")) ok = loadSysexFromFile(file);
-    else ok = tryLoadDirectory(file.getParentDirectory());
+    if (!ok && file.hasFileExtension(".zip")) ok = tryLoadZip(file);
+    if (!ok && (file.hasFileExtension(".syx") || file.hasFileExtension(".mid"))) ok = loadSysexFromFile(file);
+    if (!ok && !file.isDirectory()) ok = tryLoadDirectory(file.getParentDirectory());
     if (ok) rebuildPatchManagerBanks();
     return ok;
 }
@@ -734,56 +1349,109 @@ bool OpenJX8PProcessor::loadRomFromFile(const juce::File& file) {
 bool OpenJX8PProcessor::loadSysexFromFile(const juce::File& file) {
     juce::MemoryBlock mb;
     if (!file.loadFileAsData(mb) || mb.getSize() < 8) return false;
-    const auto* d = static_cast<const uint8_t*>(mb.getData());
-    if (d[0] != 0xF0) return false;
+    if (mb.getSize() > jx8p::JX8PSysex::kMaxArchiveBytes) return false;
 
-    std::lock_guard<std::mutex> lock(boardMutex_);
-    if (board_.hasRoms()) {
-        board_.sendMidiBytes(d, mb.getSize());
-        board_.runMilliseconds(80.0);
-        syncBoardToApvtsLocked();
-    } else if (mb.getSize() >= 67 && d[1] == 0x41 && d[2] == 0x35) {
-        std::array<uint8_t, 59> t{};
-        std::memcpy(t.data(), d + 7, 59);
-        board_.restoreEditTone59(t);
+    const auto parsed = jx8p::JX8PSysex::parseSmfOrSysex(
+        static_cast<const uint8_t*>(mb.getData()), mb.getSize(), true);
+    if (parsed.tones.empty()) return false;
+
+    ApvtsSyncBundle bundle;
+    {
+        std::lock_guard<std::mutex> lock(boardMutex_);
+        if (parsed.tones.size() >= 32) {
+            for (size_t i = 0; i < 32; ++i) cartSramTones_[i] = parsed.tones[i];
+        }
+        const auto& tone = parsed.tones.front();
+        standalone_.loadTone59(tone, standalone_.getActiveBank(), standalone_.getActiveToneNum());
+        if (parsed.hasLevel2) {
+            standalone_.setBendRangeIndex(parsed.level2.bendRange >> 5);
+            standalone_.setPortamentoTime(float(parsed.level2.portaTime) / 127.0f);
+            standalone_.setPortamentoOn(parsed.level2.portaSw >= 64);
+            standalone_.setKeyAssignMode(jx8p::keyAssignHwCodeToIndex(parsed.level2.assignMode));
+            standalone_.setBendLfoDepth(parsed.level2.bendLfoDepth);
+            standalone_.setUnisonDetune(parsed.level2.unisonDetune);
+        }
+        board_.pushTone59ToHardware(tone);
+        setToastLocked("Imported " + juce::String(int(parsed.tones.size()))
+                       + " JX-8P tone(s) from " + file.getFileName(), 3.0);
+        bundle = captureEngineToApvtsLocked();
+        refreshSnapshotLocked();
     }
-    setToastLocked("Imported SysEx: " + file.getFileName(), 3.0);
-    refreshSnapshotLocked();
+    applyApvtsBundleUnlocked(bundle, true);
+    {
+        std::lock_guard<std::mutex> lock(boardMutex_);
+        syncApvtsToEngineLocked();
+        refreshSnapshotLocked();
+    }
+    pushUndoCheckpoint("sysex");
     lastSession_.markDirty();
     return true;
 }
 
 bool OpenJX8PProcessor::exportCurrentToneSysex(const juce::File& file) {
-    std::lock_guard<std::mutex> lock(boardMutex_);
-    const auto tone = board_.captureEditTone59();
-    // Standard Roland JX-8P APR (All Parameters) Tone Dump: F0 41 35 00 21 20 01 <59 bytes> F7
-    std::array<uint8_t, 67> syx{};
-    syx[0] = 0xF0; syx[1] = 0x41; syx[2] = 0x35; syx[3] = 0x00;
-    syx[4] = 0x21; syx[5] = 0x20; syx[6] = 0x01;
-    for (size_t i = 0; i < 59; ++i) syx[7 + i] = tone[i] & 0x7Fu;
-    syx[66] = 0xF7;
+    jx8p::Tone59 tone{};
+    uint8_t ch = 0;
+    {
+        std::lock_guard<std::mutex> lock(boardMutex_);
+        tone = board_.hasRoms() ? board_.captureEditTone59() : standalone_.currentTone();
+        ch = uint8_t(board_.getBasicMidiChannel() & 0x0F);
+    }
+    const auto syx = jx8p::JX8PSysex::encodeToneApr(tone, ch);
     const bool ok = file.replaceWithData(syx.data(), syx.size());
-    setToastLocked(ok ? ("Exported JX-8P APR SysEx: " + file.getFileName()) : "SysEx export failed", 3.0);
-    refreshSnapshotLocked();
+    {
+        std::lock_guard<std::mutex> lock(boardMutex_);
+        setToastLocked(ok ? ("Exported JX-8P APR SysEx: " + file.getFileName()) : "SysEx export failed", 3.0);
+        refreshSnapshotLocked();
+    }
+    return ok;
+}
+
+bool OpenJX8PProcessor::exportCurrentBankSysex(const juce::File& file) {
+    std::array<jx8p::Tone59, 32> bank{};
+    uint8_t ch = 0;
+    {
+        std::lock_guard<std::mutex> lock(boardMutex_);
+        ch = uint8_t(board_.getBasicMidiChannel() & 0x0F);
+        bank = internalSramTones_;
+        if (activeBankId_ == "preset_a" && !bundledBanks_.empty()) {
+            for (size_t i = 0; i < 32 && i < bundledBanks_[0].tones.size(); ++i) bank[i] = bundledBanks_[0].tones[i];
+        }
+        if (activeBankId_ == "preset_b" && bundledBanks_.size() > 1) {
+            for (size_t i = 0; i < 32 && i < bundledBanks_[1].tones.size(); ++i) bank[i] = bundledBanks_[1].tones[i];
+        }
+        if (activeBankId_ == "cartridge") bank = cartSramTones_;
+    }
+    const auto bytes = jx8p::JX8PSysex::encodeBank32(bank, ch);
+    const bool ok = file.replaceWithData(bytes.data(), bytes.size());
+    {
+        std::lock_guard<std::mutex> lock(boardMutex_);
+        setToastLocked(ok ? ("Exported 32-Patch Bank: " + file.getFileName()) : "Bank export failed", 3.0);
+        refreshSnapshotLocked();
+    }
     return ok;
 }
 
 bool OpenJX8PProcessor::exportNvramBackup(const juce::File& file) {
-    std::lock_guard<std::mutex> lock(boardMutex_);
     std::array<uint8_t, 4096> dump{};
-    std::memcpy(dump.data(), board_.patchRam().data(), 2048);
-    std::memcpy(dump.data() + 2048, board_.cartRam().data(), 2048);
+    {
+        std::lock_guard<std::mutex> lock(boardMutex_);
+        std::memcpy(dump.data(), board_.patchRam().data(), 2048);
+        std::memcpy(dump.data() + 2048, board_.cartRam().data(), 2048);
+    }
     return file.replaceWithData(dump.data(), dump.size());
 }
 
 bool OpenJX8PProcessor::importNvramBackup(const juce::File& file) {
     juce::MemoryBlock mb;
     if (!file.loadFileAsData(mb) || mb.getSize() < 2048) return false;
-    std::lock_guard<std::mutex> lock(boardMutex_);
-    const auto* d = static_cast<const uint8_t*>(mb.getData());
-    board_.loadPatchRam(d, 2048);
-    if (mb.getSize() >= 4096) board_.loadCartRam(d + 2048, 2048);
-    refreshSnapshotLocked();
+    {
+        std::lock_guard<std::mutex> lock(boardMutex_);
+        const auto* d = static_cast<const uint8_t*>(mb.getData());
+        board_.loadPatchRam(d, 2048);
+        if (mb.getSize() >= 4096) board_.loadCartRam(d + 2048, 2048);
+        refreshSnapshotLocked();
+    }
+    // Bug #1: boardMutex_ is unlocked BEFORE calling rebuildPatchManagerBanks() (no deadlock!).
     rebuildPatchManagerBanks();
     lastSession_.markDirty();
     return true;
@@ -793,97 +1461,336 @@ suite::HardwareRomInfo OpenJX8PProcessor::buildHardwareRomInfo() const {
     std::lock_guard<std::mutex> lock(boardMutex_);
     suite::HardwareRomInfo info;
     info.isHardwareEmulator = true;
-    info.expectedFiles = "Roland JX-8P v2.1 Dual ROMs: 16KB CPU A (jx8p21a.rom) + 8KB CPU B (jx8-21b.rom) or .zip";
+    info.expectedFiles = "Optional BYOR v2.1 EPROMs: 16KB jx8p21a.rom + 8KB jx8-21b.rom (or .zip)";
     info.loadedPath = loadedRomPath_;
     info.sha256 = juce::String(loadedRomSha256_);
-    info.crc32Hex = board_.hasRoms() ? juce::String::formatted("0x%08X", loadedRomCrc32_) : "";
-    info.firmwareRevision = board_.hasRoms() ? "Roland JX-8P v2.1 (HD6303R + 8031)" : "No ROM Loaded";
+    info.crc32Hex = board_.hasRoms() ? juce::String::formatted("0x%08X", loadedRomCrc32_) : "Standalone";
+    info.firmwareRevision = board_.hasRoms()
+        ? "Roland JX-8P v2.1 Dual-CPU (HD6303R + 8031)"
+        : "Standalone Silicon Mode (6x DCO + IR3R05 + MN3009/MN3101)";
     info.dspTelemetry = juce::String::formatted(
-        "HD6303R @ 1 MHz + 8031 @ 12 MHz + 6x IR3R05 + BBD | Load %.1f%%", lastCpuPct_);
+        "6x IR3R05 VCF + MN3009/MN3101 BBD Chorus | Load %.1f%%", lastCpuPct_);
     return info;
 }
 
 void OpenJX8PProcessor::pressButton(jx8p::JX8PBoard::Button btn, bool down) {
-    UiCmd c; c.type = UiCmd::Type::PressBtn; c.i1 = int(btn); c.i2 = down ? 1 : 0; enqueueCmd(c);
+    UiCmd c;
+    c.type = UiCmd::Type::PressBtn;
+    c.i1 = int(btn);
+    c.i2 = down ? 1 : 0;
+    enqueueCmd(c);
+
+    ApvtsSyncBundle bundle;
+    bool syncApvts = false;
+    {
+        std::unique_lock<std::mutex> lock(boardMutex_, std::try_to_lock);
+        if (lock.owns_lock()) {
+            drainUiCommandsLocked();
+            if (down && !board_.hasRoms()) {
+                bundle = captureEngineToApvtsLocked();
+                syncApvts = true;
+            }
+            refreshSnapshotLocked();
+        }
+    }
+    if (syncApvts) applyApvtsBundleUnlocked(bundle, true);
 }
 
 void OpenJX8PProcessor::tapButton(jx8p::JX8PBoard::Button btn) {
-    std::lock_guard<std::mutex> lock(boardMutex_);
-    if (!board_.hasRoms()) return;
-    board_.tapButton(btn, 35.0);
-    refreshSnapshotLocked();
+    ApvtsSyncBundle bundle;
+    {
+        std::lock_guard<std::mutex> lock(boardMutex_);
+        if (board_.hasRoms()) board_.tapButton(btn, 35.0);
+        if (!board_.hasRoms()) applyStandalonePanelButtonLocked(btn, true);
+        bundle = captureEngineToApvtsLocked();
+        refreshSnapshotLocked();
+    }
+    applyApvtsBundleUnlocked(bundle, true);
+}
+
+void OpenJX8PProcessor::selectEditMapParam(uint8_t paramIndex) {
+    UiCmd c;
+    c.type = UiCmd::Type::SelectEditParam;
+    c.i1 = int(paramIndex);
+    enqueueCmd(c);
+    std::unique_lock<std::mutex> lock(boardMutex_, std::try_to_lock);
+    if (lock.owns_lock()) {
+        drainUiCommandsLocked();
+        refreshSnapshotLocked();
+    }
 }
 
 void OpenJX8PProcessor::setBendRangeIndex(int idx) {
-    UiCmd c; c.type = UiCmd::Type::BendRange; c.i1 = idx; enqueueCmd(c);
+    const int clamped = std::clamp(idx, 0, 3);
+    setParamSynced(apvts, "bend_range", float(clamped));
+    UiCmd c;
+    c.type = UiCmd::Type::BendRange;
+    c.i1 = clamped;
+    enqueueCmd(c);
+    std::unique_lock<std::mutex> lock(boardMutex_, std::try_to_lock);
+    if (lock.owns_lock()) {
+        drainUiCommandsLocked();
+        refreshSnapshotLocked();
+    }
 }
 
 void OpenJX8PProcessor::setPortamentoOn(bool on) {
-    UiCmd c; c.type = UiCmd::Type::PortaOn; c.i1 = on ? 1 : 0; enqueueCmd(c);
+    setParamSynced(apvts, "porta_on", on ? 1.0f : 0.0f);
+    UiCmd c;
+    c.type = UiCmd::Type::PortaOn;
+    c.i1 = on ? 1 : 0;
+    enqueueCmd(c);
+    std::unique_lock<std::mutex> lock(boardMutex_, std::try_to_lock);
+    if (lock.owns_lock()) {
+        drainUiCommandsLocked();
+        refreshSnapshotLocked();
+    }
 }
 
 void OpenJX8PProcessor::setHoldPedal(bool down) {
-    UiCmd c; c.type = UiCmd::Type::HoldPedal; c.i1 = down ? 1 : 0; enqueueCmd(c);
+    UiCmd c;
+    c.type = UiCmd::Type::HoldPedal;
+    c.i1 = down ? 1 : 0;
+    enqueueCmd(c);
+    std::unique_lock<std::mutex> lock(boardMutex_, std::try_to_lock);
+    if (lock.owns_lock()) {
+        drainUiCommandsLocked();
+        refreshSnapshotLocked();
+    }
 }
 
 void OpenJX8PProcessor::setModTrigger(bool pushed) {
-    UiCmd c; c.type = UiCmd::Type::ModTrig; c.i1 = pushed ? 1 : 0; enqueueCmd(c);
+    UiCmd c;
+    c.type = UiCmd::Type::ModTrig;
+    c.i1 = pushed ? 1 : 0;
+    enqueueCmd(c);
+    std::unique_lock<std::mutex> lock(boardMutex_, std::try_to_lock);
+    if (lock.owns_lock()) {
+        drainUiCommandsLocked();
+        refreshSnapshotLocked();
+    }
+}
+
+void OpenJX8PProcessor::setModWheel(float norm01) {
+    UiCmd c;
+    c.type = UiCmd::Type::ModWheel;
+    c.f1 = std::clamp(norm01, 0.0f, 1.0f);
+    enqueueCmd(c);
+    std::unique_lock<std::mutex> lock(boardMutex_, std::try_to_lock);
+    if (lock.owns_lock()) {
+        drainUiCommandsLocked();
+        refreshSnapshotLocked();
+    }
 }
 
 void OpenJX8PProcessor::setPortamentoTime(float norm01) {
     const float v = std::clamp(norm01, 0.0f, 1.0f);
     setParamSynced(apvts, "porta_time", v);
-    UiCmd c; c.type = UiCmd::Type::PortaTime; c.f1 = v; enqueueCmd(c);
+    UiCmd c;
+    c.type = UiCmd::Type::PortaTime;
+    c.f1 = v;
+    enqueueCmd(c);
+    std::unique_lock<std::mutex> lock(boardMutex_, std::try_to_lock);
+    if (lock.owns_lock()) {
+        drainUiCommandsLocked();
+        refreshSnapshotLocked();
+    }
 }
 
 void OpenJX8PProcessor::setEditSlider(float norm01) {
     const float v = std::clamp(norm01, 0.0f, 1.0f);
     setParamSynced(apvts, "edit_slider", v);
-    UiCmd c; c.type = UiCmd::Type::EditSlider; c.f1 = v; enqueueCmd(c);
+    UiCmd c;
+    c.type = UiCmd::Type::EditSlider;
+    c.f1 = v;
+    enqueueCmd(c);
+    std::unique_lock<std::mutex> lock(boardMutex_, std::try_to_lock);
+    if (lock.owns_lock()) {
+        drainUiCommandsLocked();
+        refreshSnapshotLocked();
+    }
 }
 
 void OpenJX8PProcessor::setPitchBend(float bipolar) {
-    UiCmd c; c.type = UiCmd::Type::PitchBend; c.f1 = std::clamp(bipolar, -1.0f, 1.0f); enqueueCmd(c);
+    UiCmd c;
+    c.type = UiCmd::Type::PitchBend;
+    c.f1 = std::clamp(bipolar, -1.0f, 1.0f);
+    enqueueCmd(c);
+    std::unique_lock<std::mutex> lock(boardMutex_, std::try_to_lock);
+    if (lock.owns_lock()) {
+        drainUiCommandsLocked();
+        refreshSnapshotLocked();
+    }
 }
 
 void OpenJX8PProcessor::setAftertouch(float norm01) {
     const float v = std::clamp(norm01, 0.0f, 1.0f);
     setParamSynced(apvts, "aftertouch", v);
-    UiCmd c; c.type = UiCmd::Type::Aftertouch; c.f1 = v; enqueueCmd(c);
+    UiCmd c;
+    c.type = UiCmd::Type::Aftertouch;
+    c.f1 = v;
+    enqueueCmd(c);
+    std::unique_lock<std::mutex> lock(boardMutex_, std::try_to_lock);
+    if (lock.owns_lock()) {
+        drainUiCommandsLocked();
+        refreshSnapshotLocked();
+    }
+}
+
+void OpenJX8PProcessor::setKeyAssignMode(int mode0to5) {
+    const int m = std::clamp(mode0to5, 0, 5);
+    setParamSynced(apvts, "key_assign_mode", float(m));
+    UiCmd c;
+    c.type = UiCmd::Type::KeyAssign;
+    c.i1 = m;
+    enqueueCmd(c);
+    std::unique_lock<std::mutex> lock(boardMutex_, std::try_to_lock);
+    if (lock.owns_lock()) {
+        drainUiCommandsLocked();
+        refreshSnapshotLocked();
+    }
+}
+
+void OpenJX8PProcessor::setAftertouchMode(int mode0to3) {
+    const int m = std::clamp(mode0to3, 0, 3);
+    setParamSynced(apvts, "aftertouch_mode", float(m));
+    UiCmd c;
+    c.type = UiCmd::Type::AtMode;
+    c.i1 = m;
+    enqueueCmd(c);
+    std::unique_lock<std::mutex> lock(boardMutex_, std::try_to_lock);
+    if (lock.owns_lock()) {
+        drainUiCommandsLocked();
+        refreshSnapshotLocked();
+    }
+}
+
+void OpenJX8PProcessor::setBendLfoDepth(uint8_t val7) {
+    const int v = std::clamp(int(val7), 0, 127);
+    setParamSynced(apvts, "bend_lfo_depth", float(v));
+    UiCmd c;
+    c.type = UiCmd::Type::BendLfo;
+    c.i1 = v;
+    enqueueCmd(c);
+    std::unique_lock<std::mutex> lock(boardMutex_, std::try_to_lock);
+    if (lock.owns_lock()) {
+        drainUiCommandsLocked();
+        refreshSnapshotLocked();
+    }
+}
+
+void OpenJX8PProcessor::setUnisonDetune(uint8_t val7) {
+    const int v = std::clamp(int(val7), 0, 127);
+    setParamSynced(apvts, "unison_detune", float(v));
+    UiCmd c;
+    c.type = UiCmd::Type::UniDetune;
+    c.i1 = v;
+    enqueueCmd(c);
+    std::unique_lock<std::mutex> lock(boardMutex_, std::try_to_lock);
+    if (lock.owns_lock()) {
+        drainUiCommandsLocked();
+        refreshSnapshotLocked();
+    }
 }
 
 void OpenJX8PProcessor::setInternalProtect(bool protect) {
-    UiCmd c; c.type = UiCmd::Type::IntProtect; c.i1 = protect ? 1 : 0; enqueueCmd(c);
+    UiCmd c;
+    c.type = UiCmd::Type::IntProtect;
+    c.i1 = protect ? 1 : 0;
+    enqueueCmd(c);
+    std::unique_lock<std::mutex> lock(boardMutex_, std::try_to_lock);
+    if (lock.owns_lock()) {
+        drainUiCommandsLocked();
+        refreshSnapshotLocked();
+    }
 }
 
 void OpenJX8PProcessor::setCartridgeInserted(bool inserted) {
-    UiCmd c; c.type = UiCmd::Type::CartIns; c.i1 = inserted ? 1 : 0; enqueueCmd(c);
+    UiCmd c;
+    c.type = UiCmd::Type::CartIns;
+    c.i1 = inserted ? 1 : 0;
+    enqueueCmd(c);
+    std::unique_lock<std::mutex> lock(boardMutex_, std::try_to_lock);
+    if (lock.owns_lock()) {
+        drainUiCommandsLocked();
+        refreshSnapshotLocked();
+    }
 }
 
 void OpenJX8PProcessor::setCartridgeProtect(bool protect) {
-    UiCmd c; c.type = UiCmd::Type::CartProt; c.i1 = protect ? 1 : 0; enqueueCmd(c);
+    UiCmd c;
+    c.type = UiCmd::Type::CartProt;
+    c.i1 = protect ? 1 : 0;
+    enqueueCmd(c);
+    std::unique_lock<std::mutex> lock(boardMutex_, std::try_to_lock);
+    if (lock.owns_lock()) {
+        drainUiCommandsLocked();
+        refreshSnapshotLocked();
+    }
 }
 
 void OpenJX8PProcessor::sendPg800Param(uint8_t paramIndex, uint8_t value7bit) {
     const auto pid = pg800ParamIdFor(paramIndex);
-    if (pid.isNotEmpty())
-        setParamSynced(apvts, pid, static_cast<float>(std::clamp<int>(value7bit, 0, 127)));
-    UiCmd c; c.type = UiCmd::Type::Pg800; c.i1 = paramIndex; c.i2 = value7bit; enqueueCmd(c);
+    const int val7 = std::clamp(int(value7bit), 0, 127);
+    if (pid.isNotEmpty()) setParamSynced(apvts, pid, float(val7));
+    UiCmd c;
+    c.type = UiCmd::Type::Pg800;
+    c.i1 = int(paramIndex);
+    c.i2 = val7;
+    enqueueCmd(c);
     patchDirty_.store(true, std::memory_order_relaxed);
     lastSession_.markDirty();
+
+    std::unique_lock<std::mutex> lock(boardMutex_, std::try_to_lock);
+    if (lock.owns_lock()) {
+        drainUiCommandsLocked();
+        refreshSnapshotLocked();
+    }
+}
+
+void OpenJX8PProcessor::sendPg800ManualMode() {
+    UiCmd c;
+    c.type = UiCmd::Type::PgManual;
+    enqueueCmd(c);
+    std::unique_lock<std::mutex> lock(boardMutex_, std::try_to_lock);
+    if (lock.owns_lock()) {
+        drainUiCommandsLocked();
+        refreshSnapshotLocked();
+    }
 }
 
 void OpenJX8PProcessor::sendLocalKey(int midiNote, int velocity) {
-    UiCmd c; c.type = UiCmd::Type::LocalKey; c.i1 = midiNote; c.i2 = velocity; enqueueCmd(c);
+    UiCmd c;
+    c.type = UiCmd::Type::LocalKey;
+    c.i1 = midiNote;
+    c.i2 = velocity;
+    enqueueCmd(c);
+    std::unique_lock<std::mutex> lock(boardMutex_, std::try_to_lock);
+    if (lock.owns_lock()) {
+        drainUiCommandsLocked();
+        refreshSnapshotLocked();
+    }
 }
 
 void OpenJX8PProcessor::triggerAuditionChord(bool down) {
-    UiCmd c; c.type = UiCmd::Type::Audition; c.i1 = down ? 1 : 0; enqueueCmd(c);
+    UiCmd c;
+    c.type = UiCmd::Type::Audition;
+    c.i1 = down ? 1 : 0;
+    enqueueCmd(c);
+    std::unique_lock<std::mutex> lock(boardMutex_, std::try_to_lock);
+    if (lock.owns_lock()) {
+        drainUiCommandsLocked();
+        refreshSnapshotLocked();
+    }
 }
 
 void OpenJX8PProcessor::triggerVersionBanner() {
     std::lock_guard<std::mutex> lock(boardMutex_);
-    if (!board_.hasRoms()) return;
+    if (!board_.hasRoms()) {
+        setToastLocked("OpenAM-JX8P v2.0.0 Standalone Silicon (632 Presets Ready)", 3.0);
+        refreshSnapshotLocked();
+        return;
+    }
     board_.reset(false, 0x01);
     board_.runMilliseconds(180.0);
     setToastLocked("Roland JX-8P v2.1 Firmware Power-On Self-Test", 3.0);
@@ -892,7 +1799,14 @@ void OpenJX8PProcessor::triggerVersionBanner() {
 
 void OpenJX8PProcessor::allNotesOff() {
     midiCc_.clearPerformance();
-    UiCmd c; c.type = UiCmd::Type::Panic; enqueueCmd(c);
+    UiCmd c;
+    c.type = UiCmd::Type::Panic;
+    enqueueCmd(c);
+    std::unique_lock<std::mutex> lock(boardMutex_, std::try_to_lock);
+    if (lock.owns_lock()) {
+        drainUiCommandsLocked();
+        refreshSnapshotLocked();
+    }
 }
 
 void OpenJX8PProcessor::uiBeginParamGesture(const juce::String& id) {
@@ -901,65 +1815,155 @@ void OpenJX8PProcessor::uiBeginParamGesture(const juce::String& id) {
 
 void OpenJX8PProcessor::uiEndParamGesture(const juce::String& id) {
     if (auto* p = apvts.getParameter(id)) p->endChangeGesture();
+    pushUndoCheckpoint("param");
+}
+
+void OpenJX8PProcessor::pushUndoCheckpoint(const char* label) {
+    undo_.pushSnapshot(capturePatchStateBlock(), label != nullptr ? label : "edit");
 }
 
 void OpenJX8PProcessor::setToastLocked(const juce::String& msg, double seconds) {
     copyCString(statusToastBuf_, msg.toRawUTF8());
-    toastFramesRemaining_ = int(std::lround(seconds * board_.getSampleRate()));
+    toastFramesRemaining_ = int(std::lround(seconds * sampleRate_));
+}
+
+void OpenJX8PProcessor::setDemoSnapshotState(bool frozen) {
+    std::lock_guard<std::mutex> lock(boardMutex_);
+    demoFrozen_ = frozen;
+    if (frozen) {
+        standalone_.setKeyAssignMode(0);
+        standalone_.setAftertouchMode(1);
+        standalone_.setEditMode(0, 23);
+        standalone_.setPitchBend(0.0f);
+        standalone_.setModWheel(0.32f);
+        modWheelNorm_ = 0.32f;
+        statusToastBuf_[0] = '\0';
+        toastFramesRemaining_ = 0;
+    }
+    refreshSnapshotLocked();
 }
 
 void OpenJX8PProcessor::refreshSnapshotLocked() {
     JX8PUiSnapshotPod s;
-    s.romLoaded = board_.hasRoms();
+    const bool useRom = board_.hasRoms();
+    s.romLoaded = useRom;
     copyCString(s.romSource, romSourceName_.toRawUTF8());
 
-    const auto& vfd = board_.getVfd();
-    std::memcpy(s.vfdChars, vfd.chars, 16);
-    std::memcpy(s.vfdBlink, vfd.blink, 16);
-    s.vfdCursorCol   = vfd.cursorCol();
-    s.vfdCursorBlink = vfd.cursorBlink();
-
-    s.leds           = board_.getPanelLeds();
-    s.activeBank     = board_.getActiveBank();
-    s.activeToneNum  = board_.getActiveToneNum();
-    s.keyAssignMode  = board_.getKeyAssignMode();
-    s.editMode       = board_.getEditMode();
-    s.editParamIndex = board_.getEditParamIndex();
-    s.aftertouchMask = board_.getAftertouchMask();
-
-    for (int p = 0; p < 48; ++p)
-        s.params[static_cast<size_t>(p)] = board_.getCurrentParamValue(p);
-    for (int slot = 0; slot < 32; ++slot) {
-        const auto nm = board_.getBankSlotName(s.activeBank, slot);
-        copyCString(s.bankToneNames[static_cast<size_t>(slot)], nm.c_str());
+    if (useRom) {
+        const auto& vfd = board_.getVfd();
+        std::memcpy(s.vfdChars, vfd.chars, 16);
+        std::memcpy(s.vfdBlink, vfd.blink, 16);
+        s.vfdCursorCol = vfd.cursorCol();
+        s.vfdCursorBlink = vfd.cursorBlink();
+        s.leds = board_.getPanelLeds();
+        s.activeBank = board_.getActiveBank();
+        s.activeToneNum = board_.getActiveToneNum();
+        s.keyAssignMode = board_.getKeyAssignMode();
+        s.editMode = board_.getEditMode();
+        s.editParamIndex = board_.getEditParamIndex();
+        s.aftertouchMask = board_.getAftertouchMask();
+        for (int p = 0; p < 48; ++p) s.params[size_t(p)] = board_.getCurrentParamValue(p);
+        for (int slot = 0; slot < 32; ++slot) {
+            const auto nm = board_.getBankSlotName(s.activeBank, slot);
+            copyCString(s.bankToneNames[size_t(slot)], nm.c_str());
+        }
+        s.bendRangeIdx = board_.getBendRangeIndex();
+        s.portaOn = board_.getPortamentoOn();
+        s.holdPedal = board_.getHoldPedal();
+        s.modPush = board_.getModTrigger();
+        s.portaTime = board_.getPortamentoTime();
+        s.editSlider = board_.getEditSlider();
+        s.pitchBend = board_.getPitchBend();
+        s.aftertouch = board_.getAftertouch();
+        s.chorusMode = board_.analog().getChorusMode();
+        s.dco1Wave = board_.analog().getDcoWave(0);
+        s.dco2Wave = board_.analog().getDcoWave(1);
+        s.xmodMode = board_.analog().getXModMode();
+        s.hpfStep = board_.analog().getHpfStep();
+        for (int v = 0; v < 6; ++v) s.voices[size_t(v)] = board_.analog().getVoiceTelemetry(v);
+        board_.analog().copyScopeSamples(s.scope.data(), 1024);
+        const auto curNm = board_.getCurrentToneName();
+        copyCString(s.activeProgramName, curNm.c_str());
     }
+
+    if (!useRom) {
+        const std::string vfdTxt = standalone_.getVfdText();
+        for (int i = 0; i < 16; ++i) {
+            s.vfdChars[i] = (size_t(i) < vfdTxt.size()) ? vfdTxt[size_t(i)] : ' ';
+            s.vfdBlink[i] = false;
+        }
+        s.leds = standalone_.getPanelLeds();
+        s.activeBank = standalone_.getActiveBank();
+        s.activeToneNum = standalone_.getActiveToneNum();
+        s.keyAssignMode = jx8p::keyAssignIndexToHwCode(standalone_.getKeyAssignMode());
+        s.editMode = standalone_.getEditMode();
+        s.editParamIndex = standalone_.getEditParamIndex();
+        s.aftertouchMask = standalone_.getAftertouchMask();
+        for (int p = 0; p < 48; ++p) s.params[size_t(p)] = standalone_.getToneParam(uint8_t(p));
+        for (int slot = 0; slot < 32; ++slot) {
+            std::string nm = "INIT TONE ";
+            if (s.activeBank == 0) nm = jx8p::JX8PSysex::toneNameString(cartSramTones_[size_t(slot)]);
+            if (s.activeBank == 1) nm = jx8p::JX8PSysex::toneNameString(internalSramTones_[size_t(slot)]);
+            if (s.activeBank == 2 && !bundledBanks_.empty() && size_t(slot) < bundledBanks_[0].tones.size())
+                nm = jx8p::JX8PSysex::toneNameString(bundledBanks_[0].tones[size_t(slot)]);
+            if (s.activeBank == 3 && bundledBanks_.size() > 1 && size_t(slot) < bundledBanks_[1].tones.size())
+                nm = jx8p::JX8PSysex::toneNameString(bundledBanks_[1].tones[size_t(slot)]);
+            copyCString(s.bankToneNames[size_t(slot)], nm.c_str());
+        }
+        s.bendRangeIdx = standalone_.getBendRangeIndex();
+        s.portaOn = standalone_.getPortamentoOn();
+        s.holdPedal = standalone_.getHoldPedal();
+        s.modPush = standalone_.getModPush();
+        s.portaTime = standalone_.getPortamentoTime();
+        s.editSlider = standalone_.getEditSlider();
+        s.pitchBend = standalone_.getPitchBend();
+        s.aftertouch = standalone_.getAftertouchSlider();
+        s.chorusMode = standalone_.analog().getChorusMode();
+        s.dco1Wave = standalone_.analog().getDcoWave(0);
+        s.dco2Wave = standalone_.analog().getDcoWave(1);
+        s.xmodMode = standalone_.analog().getXModMode();
+        s.hpfStep = standalone_.analog().getHpfStep();
+        for (int v = 0; v < 6; ++v) s.voices[size_t(v)] = standalone_.analog().getVoiceTelemetry(v);
+        standalone_.analog().copyScopeSamples(s.scope.data(), 1024);
+        const auto curNm = standalone_.getCurrentToneName();
+        copyCString(s.activeProgramName, curNm.c_str());
+    }
+
+    if (demoFrozen_) {
+        // Deterministic frozen telemetry for bit-identical headless screenshots.
+        for (size_t i = 0; i < s.scope.size(); ++i) {
+            const float ph = float(i) * 0.045f;
+            s.scope[i] = 0.52f * std::sin(ph) + 0.24f * std::sin(ph * 2.0f + 0.6f) + 0.12f * std::sin(ph * 3.0f);
+        }
+        static constexpr float kDemoVcf[6] = { 0.74f, 0.62f, 0.81f, 0.55f, 0.42f, 0.68f };
+        static constexpr float kDemoVca[6] = { 0.82f, 0.68f, 0.75f, 0.48f, 0.20f, 0.61f };
+        for (int v = 0; v < 6; ++v) {
+            s.voices[size_t(v)].vcfCv = kDemoVcf[v];
+            s.voices[size_t(v)].vcaCv = kDemoVca[v];
+            s.voices[size_t(v)].active = (v != 4);
+        }
+    }
+
+    s.modWheel = modWheelNorm_;
+    s.bendLfoDepth = standalone_.getBendLfoDepth();
+    s.unisonDetune = standalone_.getUnisonDetune();
+    s.masterTuneHz = standalone_.getMasterTuneHz();
+
+    int curProg = int(s.activeToneNum & 0x1F);
+    if (s.activeBank == 3) curProg = 32 + int(s.activeToneNum & 0x1F);
+    if (s.activeBank == 1) curProg = 64 + int(s.activeToneNum & 0x1F);
+    s.currentProgram = curProg;
+    copyCString(s.activeBankId, activeBankId_.toRawUTF8());
+    copyCString(s.activeBankName, activeBankName_.toRawUTF8());
+    copyCString(s.activePatchUri, activePatchUri_.toRawUTF8());
+    s.patchDirty = patchDirty_.load(std::memory_order_relaxed);
+
     s.activeNotes = midiActiveNotes_;
-
-    s.bendRangeIdx = board_.getBendRangeIndex();
-    s.portaOn      = board_.getPortamentoOn();
-    s.holdPedal    = board_.getHoldPedal();
-    s.modPush      = board_.getModTrigger();
-    s.portaTime    = board_.getPortamentoTime();
-    s.editSlider   = board_.getEditSlider();
-    s.pitchBend    = board_.getPitchBend();
-    s.aftertouch   = board_.getAftertouch();
-
-    s.internalProtect   = board_.getInternalProtect();
+    s.internalProtect = board_.getInternalProtect();
     s.cartridgeInserted = board_.getCartridgeInserted();
-    s.cartridgeProtect  = board_.getCartridgeProtect();
-
-    s.chorusMode = board_.analog().getChorusMode();
-    s.dco1Wave   = board_.analog().getDcoWave(0);
-    s.dco2Wave   = board_.analog().getDcoWave(1);
-    s.xmodMode   = board_.analog().getXModMode();
-    s.hpfStep    = board_.analog().getHpfStep();
-
-    for (int v = 0; v < 6; ++v)
-        s.voices[static_cast<size_t>(v)] = board_.analog().getVoiceTelemetry(v);
-
-    board_.analog().copyScopeSamples(s.scope.data(), 1024);
-    s.peakL = std::max(peakL_.load(std::memory_order_relaxed), safetyLimiter_.peakL());
-    s.peakR = std::max(peakR_.load(std::memory_order_relaxed), safetyLimiter_.peakR());
+    s.cartridgeProtect = board_.getCartridgeProtect();
+    s.peakL = demoFrozen_ ? 0.58f : std::max(peakL_.load(std::memory_order_relaxed), safetyLimiter_.peakL());
+    s.peakR = demoFrozen_ ? 0.54f : std::max(peakR_.load(std::memory_order_relaxed), safetyLimiter_.peakR());
     s.limiterGrDb = safetyLimiter_.gainReductionDb();
     s.clipped = safetyLimiter_.clipped();
     s.cpuLoadPct = lastCpuPct_;
@@ -986,9 +1990,15 @@ JX8PUiSnapshot OpenJX8PProcessor::getUiSnapshot() const {
     s.editMode = pod.editMode;
     s.editParamIndex = pod.editParamIndex;
     s.aftertouchMask = pod.aftertouchMask;
+    s.currentProgram = pod.currentProgram;
+    s.activeBankId = juce::String(pod.activeBankId);
+    s.activeBankName = juce::String(pod.activeBankName);
+    s.activeProgramName = juce::String(pod.activeProgramName).trim();
+    s.activePatchUri = juce::String(pod.activePatchUri);
+    s.patchDirty = pod.patchDirty;
     s.params = pod.params;
     for (int i = 0; i < 32; ++i)
-        s.bankToneNames[static_cast<size_t>(i)] = juce::String(pod.bankToneNames[i]).trim();
+        s.bankToneNames[size_t(i)] = juce::String(pod.bankToneNames[i]).trim();
     s.activeNotes = pod.activeNotes;
     s.bendRangeIdx = pod.bendRangeIdx;
     s.portaOn = pod.portaOn;
@@ -997,7 +2007,11 @@ JX8PUiSnapshot OpenJX8PProcessor::getUiSnapshot() const {
     s.portaTime = pod.portaTime;
     s.editSlider = pod.editSlider;
     s.pitchBend = pod.pitchBend;
+    s.modWheel = pod.modWheel;
     s.aftertouch = pod.aftertouch;
+    s.bendLfoDepth = pod.bendLfoDepth;
+    s.unisonDetune = pod.unisonDetune;
+    s.masterTuneHz = pod.masterTuneHz;
     s.internalProtect = pod.internalProtect;
     s.cartridgeInserted = pod.cartridgeInserted;
     s.cartridgeProtect = pod.cartridgeProtect;
@@ -1024,65 +2038,88 @@ void OpenJX8PProcessor::applyExtendedSettings(const suite::ExtendedSettings& nex
     rtSettings_.publish(extSettings_.rt);
     safetyLimiter_.setMode(static_cast<suite::SafetyLimiter::Mode>(extSettings_.rt.limiterMode));
     safetyLimiter_.setCeilingDb(extSettings_.rt.limiterCeilingDb);
-    safetyLimiter_.setMasterVolumeDb(extSettings_.rt.masterVolumeDb);
+    safetyLimiter_.setMasterVolumeDb(0.0f);
     setLatencySamples(safetyLimiter_.latencySamples());
+    setParamSynced(apvts, "master_tune", float(std::clamp(extSettings_.rt.masterTuneA4Hz, 436.0, 448.0)));
+    {
+        std::lock_guard<std::mutex> lock(boardMutex_);
+        standalone_.setMasterTuneHz(extSettings_.rt.masterTuneA4Hz);
+        refreshSnapshotLocked();
+    }
     lastSession_.markDirty();
 }
 
 void OpenJX8PProcessor::rebuildPatchManagerBanks() {
     std::vector<suite::BankRecord> banks;
-    {
-        std::lock_guard<std::mutex> lock(boardMutex_);
-        auto addHwBank = [&](const juce::String& id, const juce::String& name,
-                             suite::BankKind kind, uint8_t bankCode, int bankIdx, bool ro) {
-            suite::BankRecord br;
-            br.id = id;
-            br.name = name;
-            br.kind = kind;
-            br.readOnly = ro;
-            br.originalIndex = bankIdx;
-            for (int slot = 0; slot < 32; ++slot) {
-                suite::PatchRecord rec;
-                rec.uri = id + "::" + juce::String::formatted("%02d", slot + 1);
-                rec.bankId = id;
-                rec.bankIndex = bankIdx;
-                rec.slotIndex = slot;
-                const auto nm = juce::String(board_.getBankSlotName(bankCode, slot)).trim();
-                rec.name = juce::String::formatted("%02d ", slot + 1) + (nm.isEmpty() ? "INIT TONE" : nm);
-                rec.stdCategory = "Pad";
-                rec.readOnly = ro;
-                rec.contentHash = suite::fnv1a64(rec.uri.toRawUTF8(), rec.uri.getNumBytesAsUTF8());
-                br.patches.push_back(std::move(rec));
-            }
-            banks.push_back(std::move(br));
-        };
+    int bankOrderIdx = 0;
 
-        addHwBank("preset_a",  "Preset A (ROM)",            suite::BankKind::Factory,   2, 0, true);
-        addHwBank("preset_b",  "Preset B (ROM)",            suite::BankKind::Factory,   3, 1, true);
-        addHwBank("internal",  "Internal SRAM (32 Tones)",  suite::BankKind::HardwareRom, 1, 2, false);
-        addHwBank("cartridge", "Virtual M-16C Cartridge",   suite::BankKind::Cartridge, 0, 3, false);
+    auto addToneListBank = [&](const juce::String& id, const juce::String& name,
+                               suite::BankKind kind, bool ro,
+                               const std::vector<jx8p::Tone59>& tones) {
+        suite::BankRecord br;
+        br.id = id;
+        br.name = name;
+        br.kind = kind;
+        br.readOnly = ro;
+        br.originalIndex = bankOrderIdx;
+        for (size_t i = 0; i < tones.size(); ++i) {
+            suite::PatchRecord rec;
+            rec.uri = id + "::" + juce::String::formatted("%03d", int(i) + 1);
+            if (tones.size() <= 32)
+                rec.uri = id + "::" + juce::String::formatted("%02d", int(i) + 1);
+            rec.bankId = id;
+            rec.bankIndex = bankOrderIdx;
+            rec.slotIndex = int(i);
+            const auto rawNm = juce::String(jx8p::JX8PSysex::toneNameString(tones[i])).trim();
+            const auto cleanNm = rawNm.isEmpty() ? juce::String("INIT TONE") : rawNm;
+            rec.name = juce::String::formatted("%02d ", int(i) + 1) + cleanNm;
+            rec.nativeCategory = inferNativeCategory(cleanNm);
+            rec.stdCategory = suite::mapNativeCategoryToStandard(rec.nativeCategory, cleanNm);
+            rec.readOnly = ro;
+            rec.contentHash = jx8p::JX8PSysex::toneContentHash64(tones[i]);
+            br.patches.push_back(std::move(rec));
+        }
+        ++bankOrderIdx;
+        banks.push_back(std::move(br));
+    };
+
+    for (const auto& bb : bundledBanks_) {
+        addToneListBank(bb.id, bb.name, bb.kind, bb.id != "internal", bb.tones);
     }
 
-    auto scanFolder = [&](const juce::String& bankId, const juce::String& bankName, const juce::File& folder, int idx) {
+    // Virtual M-16C Cartridge bank (32 slots)
+    {
+        std::vector<jx8p::Tone59> cartVec(cartSramTones_.begin(), cartSramTones_.end());
+        addToneListBank("cartridge", "M-16C Cartridge", suite::BankKind::Cartridge, false, cartVec);
+    }
+
+    auto sortFilesNatural = [](juce::Array<juce::File>& arr) {
+        std::sort(arr.begin(), arr.end(), [](const juce::File& a, const juce::File& b) {
+            return a.getFileName().compareNatural(b.getFileName()) < 0;
+        });
+    };
+
+    auto scanFolder = [&](const juce::String& bankId, const juce::String& bankName, const juce::File& folder) {
         suite::BankRecord b;
         b.id = bankId;
         b.name = bankName;
         b.kind = suite::BankKind::User;
         b.readOnly = false;
-        b.originalIndex = idx;
+        b.originalIndex = bankOrderIdx;
         b.folderPath = folder;
         if (folder.isDirectory()) {
             auto files = folder.findChildFiles(juce::File::findFiles, false, "*.jx8ppatch;*.syx;*.xml");
-            files.sort();
+            sortFilesNatural(files);
             int slot = 0;
             for (const auto& f : files) {
                 suite::PatchRecord rec;
                 rec.uri = bankId + "::" + f.getFileNameWithoutExtension();
                 rec.bankId = bankId;
-                rec.bankIndex = idx;
+                rec.bankIndex = bankOrderIdx;
                 rec.slotIndex = slot++;
                 rec.name = f.getFileNameWithoutExtension();
-                rec.stdCategory = "Pad";
+                rec.nativeCategory = inferNativeCategory(rec.name);
+                rec.stdCategory = suite::mapNativeCategoryToStandard(rec.nativeCategory, rec.name);
                 rec.readOnly = false;
                 rec.sourceFile = f;
                 juce::MemoryBlock bytes;
@@ -1091,18 +2128,45 @@ void OpenJX8PProcessor::rebuildPatchManagerBanks() {
                 b.patches.push_back(std::move(rec));
             }
         }
+        ++bankOrderIdx;
         banks.push_back(std::move(b));
     };
 
-    scanFolder("user_default", "User Patches", userBanksRoot_.getChildFile("User"), 4);
+    scanFolder("user_default", "User", userBanksRoot_.getChildFile("User"));
     if (userBanksRoot_.isDirectory()) {
-        int idx = 5;
-        for (const auto& sub : userBanksRoot_.findChildFiles(juce::File::findDirectories, false)) {
+        auto subs = userBanksRoot_.findChildFiles(juce::File::findDirectories, false);
+        sortFilesNatural(subs);
+        for (const auto& sub : subs) {
             if (sub.getFileName() == "User") continue;
-            scanFolder("user_" + sub.getFileName(), sub.getFileName(), sub, idx++);
+            scanFolder("user_" + sub.getFileName(), sub.getFileName(), sub);
         }
     }
     patchManager_.setBanks(std::move(banks));
+}
+
+bool OpenJX8PProcessor::selectBankAndSlot(const juce::String& bankId, int slotIdx) {
+    for (const auto& bank : patchManager_.banks()) {
+        if (bank.id != bankId) continue;
+        if (bank.patches.empty()) return false;
+        const int clamped = std::clamp(slotIdx, 0, int(bank.patches.size()) - 1);
+        return loadPatchRecord(bank.patches[size_t(clamped)]);
+    }
+    return false;
+}
+
+void OpenJX8PProcessor::stepPatch(int delta) {
+    const auto snap = getUiSnapshot();
+    const auto& banks = patchManager_.banks();
+    for (const auto& b : banks) {
+        if (b.id != snap.activeBankId || b.patches.empty()) continue;
+        const int n = int(b.patches.size());
+        const int next = (activeBankSlot_ + delta + n) % n;
+        loadPatchRecord(b.patches[size_t(next)]);
+        return;
+    }
+    if (!banks.empty() && !banks.front().patches.empty()) {
+        loadPatchRecord(banks.front().patches.front());
+    }
 }
 
 bool OpenJX8PProcessor::loadPatchRecord(const suite::PatchRecord& rec) {
@@ -1122,26 +2186,91 @@ bool OpenJX8PProcessor::loadPatchRecord(const suite::PatchRecord& rec) {
         return true;
     }
     if (rec.bankId == "cartridge") {
-        std::lock_guard<std::mutex> lock(boardMutex_);
-        board_.selectCartridgeSlot(rec.slotIndex);
-        syncBoardToApvtsLocked();
-        refreshSnapshotLocked();
+        ApvtsSyncBundle bundle;
+        {
+            std::lock_guard<std::mutex> lock(boardMutex_);
+            if (!board_.getCartridgeInserted()) return false;
+            const int slot = std::clamp(rec.slotIndex, 0, 31);
+            if (board_.hasRoms()) board_.selectCartridgeSlot(slot);
+            if (!board_.hasRoms()) {
+                standalone_.loadTone59(cartSramTones_[size_t(slot)], 0, uint8_t(slot));
+                board_.restoreEditTone59(cartSramTones_[size_t(slot)]);
+            }
+            activeBankId_ = "cartridge";
+            activeBankName_ = "M-16C Cartridge";
+            activeBankSlot_ = slot;
+            activePatchUri_ = rec.uri;
+            bundle = captureEngineToApvtsLocked();
+            refreshSnapshotLocked();
+        }
+        applyApvtsBundleUnlocked(bundle, true);
+        {
+            std::lock_guard<std::mutex> lock(boardMutex_);
+            syncApvtsToEngineLocked();
+            refreshSnapshotLocked();
+        }
+        patchDirty_.store(false, std::memory_order_relaxed);
         patchManager_.recordRecent(rec.uri);
+        pushUndoCheckpoint("cartridge");
         return true;
     }
+
+    for (const auto& bb : bundledBanks_) {
+        if (bb.id != rec.bankId) continue;
+        if (rec.slotIndex < 0 || size_t(rec.slotIndex) >= bb.tones.size()) return false;
+        const auto& tone = bb.tones[size_t(rec.slotIndex)];
+        ApvtsSyncBundle bundle;
+        {
+            std::lock_guard<std::mutex> lock(boardMutex_);
+            const uint8_t dispSlot = uint8_t(rec.slotIndex % 32);
+            standalone_.loadTone59(tone, 2, dispSlot);
+            board_.pushTone59ToHardware(tone);
+            activeBankId_ = bb.id;
+            activeBankName_ = bb.name;
+            activeBankSlot_ = rec.slotIndex;
+            activePatchUri_ = rec.uri;
+            bundle = captureEngineToApvtsLocked();
+            refreshSnapshotLocked();
+        }
+        applyApvtsBundleUnlocked(bundle, true);
+        {
+            std::lock_guard<std::mutex> lock(boardMutex_);
+            syncApvtsToEngineLocked();
+            refreshSnapshotLocked();
+        }
+        patchDirty_.store(false, std::memory_order_relaxed);
+        patchManager_.recordRecent(rec.uri);
+        pushUndoCheckpoint("bank");
+        return true;
+    }
+
     if (!rec.sourceFile.existsAsFile()) return false;
     const bool ok = importPatchFile(rec.sourceFile);
-    if (ok) patchManager_.recordRecent(rec.uri);
+    if (ok) {
+        {
+            std::lock_guard<std::mutex> lock(boardMutex_);
+            activeBankId_ = rec.bankId;
+            activeBankName_ = "User";
+            activeBankSlot_ = rec.slotIndex;
+            activePatchUri_ = rec.uri;
+            refreshSnapshotLocked();
+        }
+        patchManager_.recordRecent(rec.uri);
+    }
     return ok;
 }
 
-bool OpenJX8PProcessor::saveCurrentPatchToUserBank(const juce::String& name, const juce::String& bankId) {
+bool OpenJX8PProcessor::saveCurrentPatchToUserBank(const juce::String& name,
+                                                   const juce::String& category,
+                                                   const juce::String& bankId) {
     const auto clean = name.trim().retainCharacters("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 _-");
     if (clean.isEmpty()) return false;
     juce::File folder = userBanksRoot_.getChildFile("User");
+    juce::String effectiveBankId = "user_default";
     for (const auto& b : patchManager_.banks()) {
         if (!b.readOnly && b.id == bankId && b.folderPath != juce::File()) {
             folder = b.folderPath;
+            effectiveBankId = b.id;
             break;
         }
     }
@@ -1150,39 +2279,68 @@ bool OpenJX8PProcessor::saveCurrentPatchToUserBank(const juce::String& name, con
     if (!folder.getChildFile(clean + ".jx8ppatch").replaceWithData(mb.getData(), mb.getSize())) return false;
     lastSavedBlock_ = mb;
     patchDirty_.store(false, std::memory_order_relaxed);
+
+    if (category.isNotEmpty() && category != "All") {
+        const juce::String uri = effectiveBankId + "::" + clean;
+        auto meta = patchManager_.metadataFor(uri);
+        meta.customCategory = category;
+        patchManager_.setMetadata(uri, meta);
+    }
     rebuildPatchManagerBanks();
     return true;
 }
 
 void OpenJX8PProcessor::revertToSavedPatch() {
-    if (lastSavedBlock_.getSize() > 0) {
-        applyPatchStateBlock(lastSavedBlock_);
-        patchDirty_.store(false, std::memory_order_relaxed);
-    }
+    if (lastSavedBlock_.getSize() == 0) return;
+    applyPatchStateBlock(lastSavedBlock_, false);
+    patchDirty_.store(false, std::memory_order_relaxed);
 }
 
 void OpenJX8PProcessor::initPatch() {
-    for (const auto& sp : pg800Specs())
-        sendPg800Param(sp.paramId, static_cast<uint8_t>(sp.defVal));
+    const auto initTone = jx8p::JX8PSysex::makeInitTone();
+    ApvtsSyncBundle bundle;
+    {
+        std::lock_guard<std::mutex> lock(boardMutex_);
+        standalone_.loadTone59(initTone, standalone_.getActiveBank(), standalone_.getActiveToneNum());
+        board_.pushTone59ToHardware(initTone);
+        bundle = captureEngineToApvtsLocked();
+        refreshSnapshotLocked();
+    }
+    applyApvtsBundleUnlocked(bundle, true);
+    {
+        std::lock_guard<std::mutex> lock(boardMutex_);
+        syncApvtsToEngineLocked();
+        refreshSnapshotLocked();
+    }
     patchDirty_.store(false, std::memory_order_relaxed);
+    pushUndoCheckpoint("init");
 }
 
 void OpenJX8PProcessor::mutateCurrentPatch(float amount) {
     suite::PatchBankManager::mutateApvtsParameters(
         apvts, std::clamp(amount, 0.05f, 1.0f),
         [this](const juce::String& id) { return midiCc_.isLocked(id); },
-        [](const juce::String& id) { return id == "master_volume" || id == "turbo_midi"; },
-        static_cast<uint32_t>(juce::Time::getMillisecondCounter()));
+        [](const juce::String& id) { return isPerformanceOrSystemParam(id); },
+        uint32_t(juce::Time::getMillisecondCounter()));
+    {
+        std::lock_guard<std::mutex> lock(boardMutex_);
+        syncApvtsToEngineLocked();
+        refreshSnapshotLocked();
+    }
     patchDirty_.store(true, std::memory_order_relaxed);
+    pushUndoCheckpoint("mutate");
     lastSession_.markDirty();
 }
 
-void OpenJX8PProcessor::copyPatchToClipboard() { clipboardBlock_ = capturePatchStateBlock(); }
+void OpenJX8PProcessor::copyPatchToClipboard() {
+    clipboardBlock_ = capturePatchStateBlock();
+}
 
 bool OpenJX8PProcessor::pastePatchFromClipboard() {
     if (clipboardBlock_.getSize() == 0) return false;
     applyPatchStateBlock(clipboardBlock_, true);
     patchDirty_.store(true, std::memory_order_relaxed);
+    pushUndoCheckpoint("paste");
     lastSession_.markDirty();
     return true;
 }
@@ -1190,11 +2348,12 @@ bool OpenJX8PProcessor::pastePatchFromClipboard() {
 bool OpenJX8PProcessor::importPatchFile(const juce::File& file) {
     if (!file.existsAsFile()) return false;
     const auto ext = file.getFileExtension().toLowerCase();
-    if (ext == ".syx") return loadSysexFromFile(file);
+    if (ext == ".syx" || ext == ".mid") return loadSysexFromFile(file);
     if (ext == ".jx8ppatch") {
         juce::MemoryBlock mb;
         if (!file.loadFileAsData(mb)) return false;
         applyPatchStateBlock(mb, true);
+        pushUndoCheckpoint("import");
         return true;
     }
     if (ext == ".zip") {
@@ -1220,13 +2379,11 @@ bool OpenJX8PProcessor::exportPatchPackZip(const juce::File& destZip) {
     if (files.empty()) {
         const auto tmp = juce::File::getSpecialLocation(juce::File::tempDirectory)
                              .getChildFile("OpenAM-JX8P-" + juce::String(juce::Time::currentTimeMillis()) + ".syx");
-        if (exportCurrentToneSysex(tmp)) {
-            files.push_back(tmp);
-            const bool ok = suite::PatchBankManager::exportFilesToZip(destZip, files);
-            tmp.deleteFile();
-            return ok;
-        }
-        return false;
+        if (!exportCurrentToneSysex(tmp)) return false;
+        files.push_back(tmp);
+        const bool ok = suite::PatchBankManager::exportFilesToZip(destZip, files);
+        tmp.deleteFile();
+        return ok;
     }
     return suite::PatchBankManager::exportFilesToZip(destZip, files);
 }
@@ -1241,9 +2398,7 @@ bool OpenJX8PProcessor::createUserPatchBank(const juce::String& name) {
 
 bool OpenJX8PProcessor::renameUserPatchBank(const juce::String& bankId, const juce::String& newName) {
     const auto clean = newName.trim().retainCharacters("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 _-");
-    if (clean.isEmpty() || bankId == "preset_a" || bankId == "preset_b"
-        || bankId == "internal" || bankId == "cartridge" || bankId == "user_default")
-        return false;
+    if (clean.isEmpty() || bankId == "user_default") return false;
     for (const auto& b : patchManager_.banks()) {
         if (b.id != bankId || b.readOnly || !b.folderPath.isDirectory()) continue;
         const auto target = b.folderPath.getSiblingFile(clean);
@@ -1255,7 +2410,6 @@ bool OpenJX8PProcessor::renameUserPatchBank(const juce::String& bankId, const ju
 }
 
 bool OpenJX8PProcessor::duplicateUserPatchBank(const juce::String& bankId) {
-    if (bankId == "preset_a" || bankId == "preset_b" || bankId == "internal" || bankId == "cartridge") return false;
     for (const auto& b : patchManager_.banks()) {
         if (b.id != bankId || !b.folderPath.isDirectory()) continue;
         if (!userBanksRoot_.createDirectory()) return false;
@@ -1268,9 +2422,7 @@ bool OpenJX8PProcessor::duplicateUserPatchBank(const juce::String& bankId) {
 }
 
 bool OpenJX8PProcessor::deleteUserPatchBank(const juce::String& bankId) {
-    if (bankId == "preset_a" || bankId == "preset_b" || bankId == "internal"
-        || bankId == "cartridge" || bankId == "user_default")
-        return false;
+    if (bankId == "user_default") return false;
     for (const auto& b : patchManager_.banks()) {
         if (b.id != bankId || b.readOnly || !b.folderPath.isDirectory()) continue;
         if (!b.folderPath.deleteRecursively()) return false;
@@ -1285,7 +2437,7 @@ juce::MemoryBlock OpenJX8PProcessor::capturePatchStateBlock() {
     t.addChild(apvts.copyState(), -1, nullptr);
     {
         std::lock_guard<std::mutex> lock(boardMutex_);
-        const auto tone = board_.captureEditTone59();
+        const auto tone = board_.hasRoms() ? board_.captureEditTone59() : standalone_.currentTone();
         t.setProperty("tone59", juce::MemoryBlock(tone.data(), tone.size()), nullptr);
     }
     juce::MemoryBlock mb;
@@ -1298,32 +2450,40 @@ void OpenJX8PProcessor::applyPatchStateBlock(const juce::MemoryBlock& mb, bool p
     if (mb.getSize() == 0) return;
     auto t = juce::ValueTree::readFromData(mb.getData(), mb.getSize());
     if (!t.isValid()) return;
+
     std::vector<std::pair<juce::RangedAudioParameter*, float>> preserved;
     if (preserveLocked) {
-        const bool lockMaster = extSettings_.rt.lockMasterSection;
         for (auto* p : getParameters()) {
-            if (auto* ranged = dynamic_cast<juce::RangedAudioParameter*>(p)) {
-                const auto id = ranged->getParameterID();
-                if (midiCc_.isLocked(id) || (lockMaster && id == "master_volume"))
-                    preserved.emplace_back(ranged, ranged->getValue());
-            }
+            auto* ranged = dynamic_cast<juce::RangedAudioParameter*>(p);
+            if (ranged != nullptr && midiCc_.isLocked(ranged->getParameterID()))
+                preserved.emplace_back(ranged, ranged->getValue());
         }
     }
+
     if (auto paramsTree = t.getChildWithName(apvts.state.getType()); paramsTree.isValid())
         apvts.replaceState(paramsTree.createCopy());
+
+    ApvtsSyncBundle bundle;
+    bool haveTone = false;
     if (const auto* tb = t.getProperty("tone59").getBinaryData(); tb != nullptr && tb->getSize() == 59) {
-        std::array<uint8_t, 59> tone{};
+        jx8p::Tone59 tone{};
         std::memcpy(tone.data(), tb->getData(), 59);
+        jx8p::JX8PSysex::sanitizeTone59(tone);
         std::lock_guard<std::mutex> lock(boardMutex_);
-        board_.restoreEditTone59(tone);
-        syncBoardToApvtsLocked();
+        standalone_.loadTone59(tone, standalone_.getActiveBank(), standalone_.getActiveToneNum());
+        board_.pushTone59ToHardware(tone);
+        bundle = captureEngineToApvtsLocked();
         refreshSnapshotLocked();
+        haveTone = true;
     }
+
+    if (haveTone) applyApvtsBundleUnlocked(bundle, preserveLocked);
     if (!preserved.empty()) {
-        for (const auto& [ranged, val] : preserved)
-            ranged->setValueNotifyingHost(val);
+        for (const auto& [ranged, val] : preserved) ranged->setValueNotifyingHost(val);
+    }
+    {
         std::lock_guard<std::mutex> lock(boardMutex_);
-        syncApvtsToBoardLocked();
+        syncApvtsToEngineLocked();
         refreshSnapshotLocked();
     }
 }
@@ -1331,7 +2491,7 @@ void OpenJX8PProcessor::applyPatchStateBlock(const juce::MemoryBlock& mb, bool p
 bool OpenJX8PProcessor::performUndo() {
     juce::MemoryBlock state;
     if (!undo_.undo(state)) return false;
-    applyPatchStateBlock(state);
+    applyPatchStateBlock(state, false);
     lastSession_.markDirty();
     return true;
 }
@@ -1339,7 +2499,7 @@ bool OpenJX8PProcessor::performUndo() {
 bool OpenJX8PProcessor::performRedo() {
     juce::MemoryBlock state;
     if (!undo_.redo(state)) return false;
-    applyPatchStateBlock(state);
+    applyPatchStateBlock(state, false);
     lastSession_.markDirty();
     return true;
 }
@@ -1351,7 +2511,7 @@ void OpenJX8PProcessor::selectAbSlot(int slot) {
     abSlots_.selectSlot(
         slot,
         [this]() { return capturePatchStateBlock(); },
-        [this](const juce::MemoryBlock& mb) { applyPatchStateBlock(mb); });
+        [this](const juce::MemoryBlock& mb) { applyPatchStateBlock(mb, false); });
     lastSession_.markDirty();
 }
 
@@ -1361,33 +2521,53 @@ void OpenJX8PProcessor::copyActiveAbSlot() {
 }
 
 juce::File OpenJX8PProcessor::renderPreviewWav() {
-    constexpr int kRate = 48000;
-    constexpr int kFrames = kRate * 2;
-    juce::AudioBuffer<float> buf(2, kFrames);
-    buf.clear();
+    // Bug #6: copy tone under microsecond lock, release lock, render offline on isolated voice instance!
+    jx8p::Tone59 tone{};
+    double sr = 48000.0;
+    int keyAssign = 0;
+    int bendRange = 0;
+    uint8_t uniDetune = 12;
+    double tuneHz = 440.0;
     {
         std::lock_guard<std::mutex> lock(boardMutex_);
-        if (board_.hasRoms()) {
-            board_.sendMidiNoteOn(0, 60, 100);
-            board_.processAudio(buf.getWritePointer(0), buf.getWritePointer(1), kRate, 1.0f);
-            board_.sendMidiNoteOff(0, 60);
-            board_.processAudio(buf.getWritePointer(0) + kRate, buf.getWritePointer(1) + kRate, kRate, 1.0f);
-        }
+        tone = board_.hasRoms() ? board_.captureEditTone59() : standalone_.currentTone();
+        sr = std::max(8000.0, sampleRate_);
+        keyAssign = standalone_.getKeyAssignMode();
+        bendRange = standalone_.getBendRangeIndex();
+        uniDetune = standalone_.getUnisonDetune();
+        tuneHz = standalone_.getMasterTuneHz();
     }
+
+    const int rate = int(std::lround(sr));
+    const int frames = rate * 2;
+    juce::AudioBuffer<float> buf(2, frames);
+    buf.clear();
+
+    auto offline = std::make_unique<jx8p::JX8PStandaloneEngine>();
+    offline->setSampleRate(sr);
+    offline->loadTone59(tone, 2, 0);
+    offline->setKeyAssignMode(keyAssign);
+    offline->setBendRangeIndex(bendRange);
+    offline->setUnisonDetune(uniDetune);
+    offline->setMasterTuneHz(tuneHz);
+
+    offline->noteOn(60, 104);
+    offline->processAudio(buf.getWritePointer(0), buf.getWritePointer(1), rate, 0.9f);
+    offline->noteOff(60);
+    offline->processAudio(buf.getWritePointer(0) + rate, buf.getWritePointer(1) + rate, rate, 0.9f);
+
     auto dir = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("OpenAM-JX8P");
     dir.createDirectory();
     auto file = dir.getNonexistentChildFile("OpenAM-JX8P-preview", ".wav", false);
-    if (file.existsAsFile())
-        file.deleteFile();
+    if (file.existsAsFile()) file.deleteFile();
     juce::WavAudioFormat wav;
     std::unique_ptr<juce::OutputStream> os(file.createOutputStream());
     if (!os) return {};
-    if (auto writer = wav.createWriterFor(
-            os, juce::AudioFormatWriterOptions().withSampleRate(kRate).withNumChannels(2).withBitsPerSample(24))) {
-        writer->writeFromAudioSampleBuffer(buf, 0, kFrames);
-        return file;
-    }
-    return {};
+    auto writer = wav.createWriterFor(
+        os, juce::AudioFormatWriterOptions().withSampleRate(sr).withNumChannels(2).withBitsPerSample(24));
+    if (!writer) return {};
+    writer->writeFromAudioSampleBuffer(buf, 0, frames);
+    return file;
 }
 
 juce::AudioProcessorEditor* OpenJX8PProcessor::createEditor() {

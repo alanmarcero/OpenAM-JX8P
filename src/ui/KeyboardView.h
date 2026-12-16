@@ -1,36 +1,49 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #pragma once
-#include <juce_audio_utils/juce_audio_utils.h>
+#include "ui/JX8PLook.h"
+#include <juce_gui_basics/juce_gui_basics.h>
 #include <array>
 #include <functional>
 
-/**
- * Museum-grade playable 61-key Roland JX-8P velocity-sensitive keyboard (C2..C7, MIDI 36..96).
- * Features authentic Roland crimson velvet key-rail, 3D ivory/ebony key sculpting,
- * black-key cast shadows, and live highlighting of mouse, QWERTY, and incoming DAW MIDI notes.
- */
+namespace jx8p_ui {
+
+// Authentic 61-key (C2..C7, MIDI 36..96) Roland JX-8P velocity + aftertouch keybed
+// over dark black dust felt with optical staggered black keys (SHIFT[12]).
 class KeyboardView : public juce::Component {
 public:
-    static constexpr int kLowNote  = 36; // C2
-    static constexpr int kHighNote = 96; // C7
+    static constexpr int kFirstNote = 36; // C2
+    static constexpr int kLastNote  = 96; // C7 (61 keys = 36 white + 25 black)
+    static constexpr int kWhiteKeys = 36;
 
-    std::function<void(int midiNote, int velocity)> onKeyEvent;
+    explicit KeyboardView(const JX8PLook& look);
+    ~KeyboardView() override;
 
-    KeyboardView();
+    std::function<void(int midiNote, int velocity)> onNoteEvent;
+    std::function<void(float norm01)> onAftertouchDrag;
+
+    void setActiveNotes(const std::array<bool, 128>& notes);
+    void releaseMouseNote();
+    int  heldMouseNote() const noexcept { return mouseNote_; }
+
+    juce::Rectangle<float> keyBoundsForNote(int midiNote) const noexcept;
+    int hitTestNote(juce::Point<float> p) const noexcept;
+    int velocityForPoint(int midiNote, juce::Point<float> p) const noexcept;
 
     void paint(juce::Graphics& g) override;
     void mouseDown(const juce::MouseEvent& e) override;
     void mouseDrag(const juce::MouseEvent& e) override;
     void mouseUp(const juce::MouseEvent& e) override;
 
-    void setExternalNoteHighlight(int midiNote, bool active);
-    void syncMidiNotes(const std::array<bool, 128>& activeNotes);
-
 private:
-    static bool isBlackKey(int note);
-    int hitTestNote(juce::Point<float> pt, int& outVelocity) const;
+    static bool isBlackNote(int midiNote) noexcept;
+    static int  whiteIndexBefore(int midiNote) noexcept;
 
-    std::array<bool, 128> localHeld_{};
-    std::array<bool, 128> midiHeld_{};
+    const JX8PLook& look_;
+    std::array<bool, 128> activeNotes_{};
     int mouseNote_ = -1;
+    float pressStartY_ = 0.0f;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(KeyboardView)
 };
+
+} // namespace jx8p_ui

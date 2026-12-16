@@ -3,166 +3,368 @@
 #include <algorithm>
 #include <cmath>
 
-BenderPaddle::BenderPaddle() {
-    setMouseCursor(juce::MouseCursor::PointingHandCursor);
+namespace jx8p_ui {
+
+PerformanceWheelBay::PerformanceWheelBay(const JX8PLook& look) : look_(look) {
+    setWantsKeyboardFocus(true);
+    setTitle("Pitch and Modulation Bay");
 }
 
-void BenderPaddle::setVisualState(float bend, bool modActive) {
-    if (!dragging_) {
-        if (std::abs(bend_ - bend) > 0.002f || mod_ != modActive) {
-            bend_ = bend;
-            mod_  = modActive;
-            repaint();
+PerformanceWheelBay::~PerformanceWheelBay() {
+    if (dragTarget_ == DragTarget::PitchWheel || dragTarget_ == DragTarget::ClassicBender || std::abs(pitchVal_) > 1e-4f) {
+        releasePitchSpring();
+    }
+}
+
+void PerformanceWheelBay::setClassicBenderMode(bool classic) {
+    if (classicBender_ == classic) return;
+    releasePitchSpring();
+    classicBender_ = classic;
+    repaint();
+}
+
+void PerformanceWheelBay::setFromHost(float pitchBipolar, float modNorm01, bool modPushed) {
+    bool changed = false;
+    if (dragTarget_ != DragTarget::PitchWheel && dragTarget_ != DragTarget::ClassicBender) {
+        const float p = std::clamp(pitchBipolar, -1.0f, 1.0f);
+        if (std::abs(p - pitchVal_) > 0.002f) {
+            pitchVal_ = p;
+            changed = true;
         }
     }
+    if (dragTarget_ != DragTarget::ModWheel) {
+        const float m = std::clamp(modNorm01, 0.0f, 1.0f);
+        if (std::abs(m - modVal_) > 0.002f) {
+            modVal_ = m;
+            changed = true;
+        }
+    }
+    if (dragTarget_ != DragTarget::ClassicBender && modPushed_ != modPushed) {
+        modPushed_ = modPushed;
+        classicModY_ = modPushed ? 1.0f : 0.0f;
+        changed = true;
+    }
+    if (changed) repaint();
 }
 
-void BenderPaddle::paint(juce::Graphics& g) {
-    auto r = getLocalBounds().toFloat();
-
-    // Recessed escutcheon plate
-    g.setColour(juce::Colour(0xff0b0d10));
-    g.fillRoundedRectangle(r, 5.0f);
-    g.setColour(juce::Colour(0xff2c323c));
-    g.drawRoundedRectangle(r.reduced(0.5f), 5.0f, 1.0f);
-
-    // Top silkscreen ticks & MOD label
-    g.setColour(mod_ ? juce::Colour(0xfff2a83b) : juce::Colour(0xff7f8a9a));
-    g.setFont(juce::FontOptions(8.5f, juce::Font::bold));
-    g.drawText(mod_ ? "MOD ACTIVE" : "MOD ^",
-               juce::Rectangle<float>(r.getX(), r.getY() + 2.0f, r.getWidth(), 11.0f),
-               juce::Justification::centred);
-
-    // Horizontal slot track
-    auto slot = juce::Rectangle<float>(r.getX() + 14.0f, r.getCentreY() - 2.0f, r.getWidth() - 28.0f, 12.0f);
-    g.setColour(juce::Colour(0xff050608));
-    g.fillRoundedRectangle(slot, 4.0f);
-    g.setColour(juce::Colour(0xff242932));
-    g.drawRoundedRectangle(slot, 4.0f, 1.0f);
-
-    // Calibrated tick marks (- / 0 / +)
-    float cx = slot.getCentreX();
-    for (int i = -4; i <= 4; ++i) {
-        float tx = cx + (slot.getWidth() * 0.44f) * (float(i) / 4.0f);
-        float th = (i == 0) ? 6.0f : 3.5f;
-        g.setColour(i == 0 ? juce::Colour(0xffe85d2a) : juce::Colour(0xff5b6472));
-        g.drawVerticalLine(int(tx), slot.getBottom() + 2.0f, slot.getBottom() + 2.0f + th);
-    }
-
-    // 3D Sculpted Roland Bender Lever Paddle
-    float travel = slot.getWidth() * 0.38f;
-    float px = cx + bend_ * travel;
-    float py = slot.getCentreY() - (mod_ ? 5.5f : 0.0f);
-
-    // Cast shadow
-    g.setColour(juce::Colours::black.withAlpha(0.55f));
-    g.fillRoundedRectangle(px - 10.0f, py - 11.0f, 22.0f, 26.0f, 4.0f);
-
-    // Metallic bevel body
-    auto paddle = juce::Rectangle<float>(px - 10.0f, py - 13.0f, 20.0f, 26.0f);
-    juce::ColourGradient grad(juce::Colour(0xff4c5460), paddle.getTopLeft(),
-                              juce::Colour(0xff1e2228), paddle.getBottomRight(), false);
-    g.setGradientFill(grad);
-    g.fillRoundedRectangle(paddle, 4.0f);
-
-    // Concave finger groove + vermilion center stripe
-    g.setColour(juce::Colour(0xff14171c));
-    g.fillRoundedRectangle(paddle.reduced(3.0f, 3.0f), 2.5f);
-    g.setColour(mod_ ? juce::Colour(0xfff2a83b) : juce::Colour(0xffe85d2a));
-    g.fillRoundedRectangle(px - 1.5f, paddle.getY() + 4.0f, 3.0f, paddle.getHeight() - 8.0f, 1.0f);
-
-    g.setColour(juce::Colour(0xff7b8594).withAlpha(0.65f));
-    g.drawRoundedRectangle(paddle, 4.0f, 1.0f);
-}
-
-void BenderPaddle::updateFromMouse(juce::Point<float> pt) {
-    auto r = getLocalBounds().toFloat();
-    float halfW = std::max(10.0f, r.getWidth() * 0.36f);
-    float b = std::clamp((pt.x - r.getCentreX()) / halfW, -1.0f, 1.0f);
-    if (std::abs(b) < 0.05f) b = 0.0f;
-    bool m = (pt.y < r.getY() + r.getHeight() * 0.36f);
-
-    if (std::abs(b - bend_) > 0.004f) {
-        bend_ = b;
-        if (onBendChanged) onBendChanged(bend_);
-    }
-    if (m != mod_) {
-        mod_ = m;
-        if (onModChanged) onModChanged(mod_);
+void PerformanceWheelBay::releasePitchSpring() {
+    const bool hadPitch = std::abs(pitchVal_) > 1e-5f || dragTarget_ == DragTarget::PitchWheel;
+    const bool hadClassic = dragTarget_ == DragTarget::ClassicBender || modPushed_ || classicModY_ > 1e-4f;
+    dragTarget_ = DragTarget::None;
+    if (hadPitch) setPitchInternal(0.0f);
+    if (hadClassic) {
+        classicModY_ = 0.0f;
+        setModTriggerInternal(false);
     }
     repaint();
 }
 
-void BenderPaddle::mouseDown(const juce::MouseEvent& e) {
-    dragging_ = true;
-    updateFromMouse(e.position);
+juce::Rectangle<float> PerformanceWheelBay::pitchWheelRect() const noexcept {
+    const auto b = getLocalBounds().toFloat();
+    return { b.getX() + 14.0f, b.getY() + 16.0f, 44.0f, std::max(80.0f, b.getHeight() - 42.0f) };
 }
 
-void BenderPaddle::mouseDrag(const juce::MouseEvent& e) {
-    if (dragging_) updateFromMouse(e.position);
+juce::Rectangle<float> PerformanceWheelBay::modWheelRect() const noexcept {
+    const auto b = getLocalBounds().toFloat();
+    return { b.getRight() - 58.0f, b.getY() + 16.0f, 44.0f, std::max(80.0f, b.getHeight() - 42.0f) };
 }
 
-void BenderPaddle::mouseUp(const juce::MouseEvent&) {
-    dragging_ = false;
-    bend_ = 0.0f;
-    mod_  = false;
-    if (onBendChanged) onBendChanged(0.0f);
-    if (onModChanged)  onModChanged(false);
+juce::Rectangle<float> PerformanceWheelBay::classicTorusRect() const noexcept {
+    const auto b = getLocalBounds().toFloat();
+    const float sz = std::min(b.getWidth() - 10.0f, b.getHeight() - 42.0f);
+    return { b.getCentreX() - sz * 0.5f, b.getY() + 26.0f, sz, sz };
+}
+
+void PerformanceWheelBay::setPitchInternal(float bipolar) {
+    const float next = std::clamp(bipolar, -1.0f, 1.0f);
+    if (std::abs(next - pitchVal_) < 1e-5f) return;
+    pitchVal_ = next;
+    if (onPitchChanged) onPitchChanged(pitchVal_);
     repaint();
 }
 
-// ============================================================================
-// BendRangeSwitch (4-step hardware slide switch: 2 / 3 / 4 / 7)
-// ============================================================================
-void BendRangeSwitch::setIndex(int idx) {
-    int clamped = std::clamp(idx, 0, 3);
-    if (clamped != index_) {
-        index_ = clamped;
+void PerformanceWheelBay::setModInternal(float norm01) {
+    const float next = std::clamp(norm01, 0.0f, 1.0f);
+    if (std::abs(next - modVal_) < 1e-5f) return;
+    modVal_ = next;
+    if (onModWheelChanged) onModWheelChanged(modVal_);
+    repaint();
+}
+
+void PerformanceWheelBay::setModTriggerInternal(bool pushed) {
+    if (modPushed_ == pushed) return;
+    modPushed_ = pushed;
+    if (onModTriggerChanged) onModTriggerChanged(modPushed_);
+    repaint();
+}
+
+void PerformanceWheelBay::paintWheel(juce::Graphics& g, juce::Rectangle<float> r, float pos01,
+                                     bool isPitch, bool hovered, bool dragging) const {
+    // JX-8P-inspired wheel trough: silver-rimmed dark well + white 10..5..0 ladder ticks.
+    const auto well = r.reduced(7.0f, 2.0f);
+    for (int i = 0; i <= 10; ++i) {
+        const float ty = well.getBottom() - (float(i) / 10.0f) * well.getHeight();
+        const bool major = (i == 0 || i == 5 || i == 10);
+        const float tlen = major ? 5.0f : 2.8f;
+        g.setColour(Palette::kSilverInk.withAlpha(major ? 0.82f : 0.45f));
+        g.fillRect(well.getX() - 2.5f - tlen, ty - 0.5f, tlen, major ? 1.2f : 0.8f);
+        g.fillRect(well.getRight() + 2.5f, ty - 0.5f, tlen, major ? 1.2f : 0.8f);
+    }
+
+    // Subtle 11 o'clock recessed well bezel
+    g.setColour(Palette::kTroughRim.withAlpha(0.68f));
+    g.drawRoundedRectangle(well.expanded(1.2f), 4.0f, 1.0f);
+    g.setColour(Palette::kTroughDark);
+    g.fillRoundedRectangle(well, 3.2f);
+
+    // Matte-black ribbed cylindrical drum with cosine foreshortening under 11 o'clock lighting.
+    const auto drum = well.reduced(3.0f, 4.0f);
+    juce::ColourGradient cylGrad(juce::Colour(0xff141619), drum.getX(), drum.getY(),
+                                 juce::Colour(0xff101215), drum.getX(), drum.getBottom(), false);
+    cylGrad.addColour(0.28, juce::Colour(0xff383b42));
+    cylGrad.addColour(0.50, juce::Colour(0xff2c2f35));
+    cylGrad.addColour(0.76, juce::Colour(0xff1c1e22));
+    g.setGradientFill(cylGrad);
+    g.fillRoundedRectangle(drum, 2.6f);
+
+    // Left-edge metallic catch-light along the curved wheel flank
+    juce::ColourGradient flank(juce::Colour(0x28ffffff), drum.getX(), drum.getY(),
+                               juce::Colour(0x00ffffff), drum.getX() + drum.getWidth() * 0.48f, drum.getY(), false);
+    g.setGradientFill(flank);
+    g.fillRoundedRectangle(drum, 2.6f);
+
+    // Cosine-foreshortened tactile drum ribs that visibly scroll with wheel rotation!
+    const float angleOffset = (pos01 - 0.5f) * 1.15f;
+    {
+        juce::Graphics::ScopedSaveState ss(g);
+        g.reduceClipRegion(drum.toNearestInt());
+        for (int i = -10; i <= 10; ++i) {
+            const float theta = float(i) * 0.145f - angleOffset;
+            if (theta < -1.42f || theta > 1.42f) continue;
+            const float ny = 0.5f + 0.48f * std::sin(theta);
+            const float ry = drum.getY() + ny * drum.getHeight();
+            const float cosT = std::max(0.12f, std::cos(theta));
+            g.setColour(juce::Colour(0xff0b0c0e).withAlpha(0.78f * cosT));
+            g.fillRect(drum.getX() + 1.2f, ry, drum.getWidth() - 2.4f, 1.5f * cosT + 0.5f);
+            g.setColour(juce::Colour(0x30ffffff).withAlpha(0.32f * cosT));
+            g.fillRect(drum.getX() + 1.2f, ry - 1.0f, drum.getWidth() - 2.4f, 0.8f);
+        }
+
+        // Indicator bar: vermilion-orange on PITCH, emerald-VFD/cerulean on MOD with subtle optical halo!
+        const float barY = drum.getBottom() - 8.0f - pos01 * (drum.getHeight() - 16.0f);
+        const auto barRect = juce::Rectangle<float>(drum.getX() + 2.0f, barY - 2.6f, drum.getWidth() - 4.0f, 5.2f);
+        const juce::Colour barCol = isPitch ? Palette::kSliderPip : Palette::kVfdEmerald;
+        if (!isPitch) {
+            g.setColour(Palette::kVfdEmerald.withAlpha(0.24f));
+            g.fillRoundedRectangle(barRect.expanded(2.0f, 3.5f), 3.0f);
+        }
+        g.setColour(juce::Colour(0x96000000));
+        g.fillRoundedRectangle(barRect.translated(0.0f, 1.8f), 1.4f);
+        g.setColour(barCol);
+        g.fillRoundedRectangle(barRect, 1.4f);
+        g.setColour(juce::Colours::white.withAlpha(0.55f));
+        g.fillRect(barRect.getX() + 1.5f, barRect.getY() + 0.7f, barRect.getWidth() - 3.0f, 1.1f);
+
+        // Deep top & bottom trough shadow gradient curling the cylindrical wheel into the recessed slot
+        juce::ColourGradient topCurl(juce::Colour(0xb0000000), drum.getX(), drum.getY(),
+                                     juce::Colour(0x00000000), drum.getX(), drum.getY() + 18.0f, false);
+        g.setGradientFill(topCurl);
+        g.fillRect(drum.getX(), drum.getY(), drum.getWidth(), 18.0f);
+        juce::ColourGradient botCurl(juce::Colour(0x00000000), drum.getX(), drum.getBottom() - 18.0f,
+                                     juce::Colour(0xb8000000), drum.getX(), drum.getBottom(), false);
+        g.setGradientFill(botCurl);
+        g.fillRect(drum.getX(), drum.getBottom() - 18.0f, drum.getWidth(), 18.0f);
+    }
+
+    // Focus/hover rim feedback
+    const bool litBorder = hovered || dragging;
+    g.setColour(litBorder ? Palette::kVfdEmerald.withAlpha(0.65f) : juce::Colour(0x38000000));
+    g.drawRoundedRectangle(drum, 2.6f, litBorder ? 1.2f : 0.8f);
+
+    // Crisp silkscreen label below each wheel
+    g.setColour(Palette::kSilverInk.withAlpha(0.92f));
+    g.setFont(look_.condensedBold(11.0f).withExtraKerningFactor(0.08f));
+    g.drawText(isPitch ? "PITCH" : "MOD", r.getX() - 4.0f, r.getBottom() + 5.0f,
+               r.getWidth() + 8.0f, 14.0f, juce::Justification::centred, false);
+}
+
+void PerformanceWheelBay::paintClassicBender(juce::Graphics& g, juce::Rectangle<float> r) const {
+    // Classic 1985 Roland JX-8P sculpted circular pewter PITCH BENDER / LFO torus dish (sm_015).
+    g.setColour(Palette::kSilverInk.withAlpha(0.90f));
+    g.setFont(look_.condensedBold(10.5f).withExtraKerningFactor(0.08f));
+    g.drawText("LFO", r.getCentreX() - 26.0f, r.getY() - 18.0f, 40.0f, 13.0f, juce::Justification::centredRight, false);
+    juce::Path upTri;
+    upTri.addTriangle(r.getCentreX() + 20.0f, r.getY() - 15.0f,
+                      r.getCentreX() + 15.0f, r.getY() - 7.0f,
+                      r.getCentreX() + 25.0f, r.getY() - 7.0f);
+    g.fillPath(upTri);
+
+    const float rad = r.getWidth() * 0.5f;
+
+    // Outer pewter torus rim
+    g.setColour(juce::Colour(0x66000000));
+    g.fillEllipse(r.translated(2.5f, 3.5f));
+    juce::ColourGradient rim(Palette::kPewterHi.brighter(0.08f), r.getX(), r.getY(),
+                             Palette::kPewterBevel, r.getRight(), r.getBottom(), false);
+    g.setGradientFill(rim);
+    g.fillEllipse(r);
+    g.setColour(Palette::kSeamDark);
+    g.drawEllipse(r, 1.2f);
+
+    // Deep concave black dish cavity
+    const auto dish = r.reduced(rad * 0.24f);
+    juce::ColourGradient cavity(juce::Colour(0xff0b0c0e), dish.getX(), dish.getY(),
+                                juce::Colour(0xff23252a), dish.getRight(), dish.getBottom(), false);
+    g.setGradientFill(cavity);
+    g.fillEllipse(dish);
+
+    // Sculpted charcoal thumb dome + raised horizontal finger ridge shifting with bend/LFO
+    const float dx = pitchVal_ * (rad * 0.22f);
+    const float dy = -classicModY_ * (rad * 0.16f);
+    const auto dome = dish.reduced(rad * 0.12f).translated(dx, dy);
+
+    g.setColour(juce::Colour(0x88000000));
+    g.fillEllipse(dome.translated(2.0f, 3.0f));
+    juce::ColourGradient domeGrad(juce::Colour(0xff42454c), dome.getX() + 6.0f, dome.getY() + 4.0f,
+                                  juce::Colour(0xff191b1f), dome.getRight(), dome.getBottom(), true);
+    g.setGradientFill(domeGrad);
+    g.fillEllipse(dome);
+
+    // Raised horizontal finger ridge
+    const auto ridge = juce::Rectangle<float>(dome.getX() + 6.0f, dome.getCentreY() - 3.5f,
+                                              dome.getWidth() - 12.0f, 7.0f);
+    g.setColour(juce::Colour(0xff303339));
+    g.fillRoundedRectangle(ridge, 2.4f);
+    g.setColour(modPushed_ ? Palette::kVfdEmerald : Palette::kSliderPip);
+    g.fillRect(ridge.getCentreX() - 1.5f, ridge.getY() + 1.0f, 3.0f, ridge.getHeight() - 2.0f);
+
+    g.setColour(Palette::kSilverInk.withAlpha(0.90f));
+    g.setFont(look_.condensedBold(10.5f).withExtraKerningFactor(0.08f));
+    g.drawText("PITCH BENDER", r.getX() - 6.0f, r.getBottom() + 5.0f,
+               r.getWidth() + 12.0f, 14.0f, juce::Justification::centred, false);
+}
+
+void PerformanceWheelBay::paint(juce::Graphics& g) {
+    if (classicBender_) {
+        paintClassicBender(g, classicTorusRect());
+        return;
+    }
+    const float pitchNorm = (pitchVal_ + 1.0f) * 0.5f;
+    paintWheel(g, pitchWheelRect(), pitchNorm, true, hoverZone_ == 1, dragTarget_ == DragTarget::PitchWheel);
+    paintWheel(g, modWheelRect(), modVal_, false, hoverZone_ == 2, dragTarget_ == DragTarget::ModWheel);
+}
+
+void PerformanceWheelBay::mouseDown(const juce::MouseEvent& e) {
+    if (isMenuTrigger(e)) return;
+    if (isShowing()) grabKeyboardFocus();
+    const auto pt = e.position;
+    dragLastX_ = pt.x;
+    dragLastY_ = pt.y;
+
+    if (classicBender_) {
+        if (!classicTorusRect().expanded(8.0f).contains(pt)) return;
+        dragTarget_ = DragTarget::ClassicBender;
+        dragAccumVal_ = pitchVal_;
+        repaint();
+        return;
+    }
+    if (pitchWheelRect().expanded(6.0f).contains(pt)) {
+        dragTarget_ = DragTarget::PitchWheel;
+        dragAccumVal_ = pitchVal_;
+        repaint();
+        return;
+    }
+    if (modWheelRect().expanded(6.0f).contains(pt)) {
+        dragTarget_ = DragTarget::ModWheel;
+        dragAccumVal_ = modVal_;
         repaint();
     }
 }
 
-void BendRangeSwitch::paint(juce::Graphics& g) {
-    auto r = getLocalBounds().toFloat();
-    static constexpr const char* kLabels[4] = { "2", "3", "4", "7" };
+void PerformanceWheelBay::mouseDrag(const juce::MouseEvent& e) {
+    if (dragTarget_ == DragTarget::None) return;
+    const float dx = e.position.x - dragLastX_;
+    const float dy = dragLastY_ - e.position.y;
+    dragLastX_ = e.position.x;
+    dragLastY_ = e.position.y;
+    const float fineScale = e.mods.isShiftDown() ? 0.22f : 1.0f;
 
-    // Top labels
-    float stepW = r.getWidth() / 4.0f;
-    for (int i = 0; i < 4; ++i) {
-        auto lr = juce::Rectangle<float>(r.getX() + i * stepW, r.getY(), stepW, 11.0f);
-        g.setColour(i == index_ ? juce::Colour(0xfff2a83b) : juce::Colour(0xff8a94a4));
-        g.setFont(juce::FontOptions(9.0f, juce::Font::bold));
-        g.drawText(kLabels[i], lr, juce::Justification::centred);
+    if (dragTarget_ == DragTarget::PitchWheel) {
+        dragAccumVal_ = std::clamp(dragAccumVal_ + dy * 0.015f * fineScale, -1.0f, 1.0f);
+        setPitchInternal(dragAccumVal_);
+        return;
     }
-
-    // Recessed slide track
-    auto track = juce::Rectangle<float>(r.getX() + 4.0f, r.getY() + 13.0f, r.getWidth() - 8.0f, r.getHeight() - 15.0f);
-    g.setColour(juce::Colour(0xff090b0e));
-    g.fillRoundedRectangle(track, 3.0f);
-    g.setColour(juce::Colour(0xff2e3540));
-    g.drawRoundedRectangle(track, 3.0f, 1.0f);
-
-    // Stepped thumb knob
-    float tw = track.getWidth() / 4.0f;
-    auto knob = juce::Rectangle<float>(track.getX() + float(index_) * tw + 1.5f,
-                                       track.getY() + 1.5f, tw - 3.0f, track.getHeight() - 3.0f);
-    juce::ColourGradient kg(juce::Colour(0xff525a66), knob.getTopLeft(),
-                            juce::Colour(0xff232830), knob.getBottomLeft(), false);
-    g.setGradientFill(kg);
-    g.fillRoundedRectangle(knob, 2.0f);
-    g.setColour(juce::Colour(0xffe85d2a));
-    g.fillRect(knob.getCentreX() - 1.0f, knob.getY() + 2.0f, 2.0f, knob.getHeight() - 4.0f);
+    if (dragTarget_ == DragTarget::ModWheel) {
+        dragAccumVal_ = std::clamp(dragAccumVal_ + dy * 0.009f * fineScale, 0.0f, 1.0f);
+        setModInternal(dragAccumVal_);
+        return;
+    }
+    if (dragTarget_ == DragTarget::ClassicBender) {
+        dragAccumVal_ = std::clamp(dragAccumVal_ + dx * 0.018f * fineScale, -1.0f, 1.0f);
+        setPitchInternal(dragAccumVal_);
+        classicModY_ = std::clamp(classicModY_ + dy * 0.016f * fineScale, 0.0f, 1.0f);
+        setModTriggerInternal(classicModY_ > 0.35f);
+        setModInternal(classicModY_);
+    }
 }
 
-void BendRangeSwitch::pickAtX(float x) {
-    float frac = std::clamp(x / std::max(1.0f, float(getWidth())), 0.0f, 0.999f);
-    int idx = std::clamp(int(frac * 4.0f), 0, 3);
-    if (idx != index_) {
-        index_ = idx;
-        if (onIndexChanged) onIndexChanged(index_);
+void PerformanceWheelBay::mouseUp(const juce::MouseEvent&) {
+    if (dragTarget_ == DragTarget::PitchWheel || dragTarget_ == DragTarget::ClassicBender) {
+        releasePitchSpring();
+        return;
+    }
+    dragTarget_ = DragTarget::None;
+    repaint();
+}
+
+void PerformanceWheelBay::mouseDoubleClick(const juce::MouseEvent& e) {
+    if (isMenuTrigger(e)) return;
+    if (!classicBender_ && modWheelRect().expanded(6.0f).contains(e.position)) {
+        setModInternal(0.0f);
+        return;
+    }
+    releasePitchSpring();
+}
+
+void PerformanceWheelBay::mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) {
+    if (!scrollEnabled_ || wheel.deltaY == 0.0f || classicBender_) return;
+    // Pitch wheel intentionally ignores scroll wheel so pitch bend never latches.
+    if (!modWheelRect().expanded(8.0f).contains(e.position)) return;
+    const float step = e.mods.isShiftDown() ? 0.01f : 0.05f;
+    const float dir = (wheel.deltaY > 0.0f) ? 1.0f : -1.0f;
+    setModInternal(modVal_ + dir * step);
+}
+
+void PerformanceWheelBay::mouseMove(const juce::MouseEvent& e) {
+    int next = 0;
+    if (classicBender_ && classicTorusRect().contains(e.position)) next = 3;
+    if (!classicBender_ && pitchWheelRect().contains(e.position)) next = 1;
+    if (!classicBender_ && modWheelRect().contains(e.position)) next = 2;
+    if (hoverZone_ != next) {
+        hoverZone_ = next;
         repaint();
     }
 }
 
-void BendRangeSwitch::mouseDown(const juce::MouseEvent& e) { pickAtX(e.position.x); }
-void BendRangeSwitch::mouseDrag(const juce::MouseEvent& e) { pickAtX(e.position.x); }
+void PerformanceWheelBay::mouseExit(const juce::MouseEvent&) {
+    if (hoverZone_ != 0) {
+        hoverZone_ = 0;
+        repaint();
+    }
+}
+
+void PerformanceWheelBay::focusLost(FocusChangeType) {
+    if (dragTarget_ == DragTarget::PitchWheel || dragTarget_ == DragTarget::ClassicBender || std::abs(pitchVal_) > 1e-4f) {
+        releasePitchSpring();
+    }
+}
+
+bool PerformanceWheelBay::keyPressed(const juce::KeyPress& key) {
+    if (key == juce::KeyPress::escapeKey) {
+        releasePitchSpring();
+        return true;
+    }
+    return false;
+}
+
+} // namespace jx8p_ui
