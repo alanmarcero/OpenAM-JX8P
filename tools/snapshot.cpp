@@ -115,6 +115,24 @@ static int runVerifyUi() {
                   && after.rt.limiterMode == static_cast<int>(suite::SafetyLimiter::Mode::SoftClip)
                   && std::abs(lockedVol - 0.35f) < 0.01f,
               "lockMasterSection preserves master volume & limiter across setStateInformation()");
+
+        // Regression: pastePatchFromClipboard preserves locked master_volume & locked parameters
+        if (auto* mp = proc2.apvts.getParameter("master_volume")) mp->setValueNotifyingHost(0.90f);
+        proc2.copyPatchToClipboard();
+        if (auto* mp = proc2.apvts.getParameter("master_volume")) mp->setValueNotifyingHost(0.27f);
+        if (auto* pg = proc2.apvts.getParameter("pg_23")) pg->setValueNotifyingHost(0.65f);
+        proc2.midiCc().setLocked("pg_23", true);
+        proc2.pastePatchFromClipboard();
+        const float pasteVol = proc2.apvts.getParameter("master_volume") != nullptr
+                                   ? proc2.apvts.getParameter("master_volume")->getValue()
+                                   : 0.0f;
+        const float pastePg23 = proc2.apvts.getParameter("pg_23") != nullptr
+                                    ? proc2.apvts.getParameter("pg_23")->getValue()
+                                    : 0.0f;
+        check(std::abs(pasteVol - 0.27f) < 0.01f && std::abs(pastePg23 - 0.65f) < 0.02f,
+              "pastePatchFromClipboard preserves locked master_volume and locked PG-800 parameters");
+        proc2.midiCc().setLocked("pg_23", false);
+
         lockExt.rt.lockMasterSection = false;
         proc2.applyExtendedSettings(lockExt);
     }

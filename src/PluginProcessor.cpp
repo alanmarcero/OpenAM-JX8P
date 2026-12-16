@@ -1181,7 +1181,7 @@ void OpenJX8PProcessor::copyPatchToClipboard() { clipboardBlock_ = capturePatchS
 
 bool OpenJX8PProcessor::pastePatchFromClipboard() {
     if (clipboardBlock_.getSize() == 0) return false;
-    applyPatchStateBlock(clipboardBlock_);
+    applyPatchStateBlock(clipboardBlock_, true);
     patchDirty_.store(true, std::memory_order_relaxed);
     lastSession_.markDirty();
     return true;
@@ -1194,7 +1194,7 @@ bool OpenJX8PProcessor::importPatchFile(const juce::File& file) {
     if (ext == ".jx8ppatch") {
         juce::MemoryBlock mb;
         if (!file.loadFileAsData(mb)) return false;
-        applyPatchStateBlock(mb);
+        applyPatchStateBlock(mb, true);
         return true;
     }
     if (ext == ".zip") {
@@ -1294,10 +1294,21 @@ juce::MemoryBlock OpenJX8PProcessor::capturePatchStateBlock() {
     return mb;
 }
 
-void OpenJX8PProcessor::applyPatchStateBlock(const juce::MemoryBlock& mb) {
+void OpenJX8PProcessor::applyPatchStateBlock(const juce::MemoryBlock& mb, bool preserveLocked) {
     if (mb.getSize() == 0) return;
     auto t = juce::ValueTree::readFromData(mb.getData(), mb.getSize());
     if (!t.isValid()) return;
+    std::vector<std::pair<juce::RangedAudioParameter*, float>> preserved;
+    if (preserveLocked) {
+        const bool lockMaster = extSettings_.rt.lockMasterSection;
+        for (auto* p : getParameters()) {
+            if (auto* ranged = dynamic_cast<juce::RangedAudioParameter*>(p)) {
+                const auto id = ranged->getParameterID();
+                if (midiCc_.isLocked(id) || (lockMaster && id == "master_volume"))
+                    preserved.emplace_back(ranged, ranged->getValue());
+            }
+        }
+    }
     if (auto paramsTree = t.getChildWithName(apvts.state.getType()); paramsTree.isValid())
         apvts.replaceState(paramsTree.createCopy());
     if (const auto* tb = t.getProperty("tone59").getBinaryData(); tb != nullptr && tb->getSize() == 59) {
@@ -1306,6 +1317,13 @@ void OpenJX8PProcessor::applyPatchStateBlock(const juce::MemoryBlock& mb) {
         std::lock_guard<std::mutex> lock(boardMutex_);
         board_.restoreEditTone59(tone);
         syncBoardToApvtsLocked();
+        refreshSnapshotLocked();
+    }
+    if (!preserved.empty()) {
+        for (const auto& [ranged, val] : preserved)
+            ranged->setValueNotifyingHost(val);
+        std::lock_guard<std::mutex> lock(boardMutex_);
+        syncApvtsToBoardLocked();
         refreshSnapshotLocked();
     }
 }

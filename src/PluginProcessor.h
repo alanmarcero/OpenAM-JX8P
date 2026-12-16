@@ -251,7 +251,7 @@ private:
     bool tryLoadZip(const juce::File& zipFile);
     bool tryLoadDirectory(const juce::File& dir);
     juce::MemoryBlock capturePatchStateBlock();
-    void applyPatchStateBlock(const juce::MemoryBlock& mb);
+    void applyPatchStateBlock(const juce::MemoryBlock& mb, bool preserveLocked = false);
 
     mutable std::mutex boardMutex_;
     jx8p::JX8PBoard board_;
