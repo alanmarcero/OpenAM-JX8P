@@ -14,6 +14,8 @@ public:
     explicit Pg800Panel(OpenJX8PProcessor& proc);
 
     void syncFromSnapshot(const JX8PUiSnapshot& snap);
+    void setScrollWheelEnabled(bool enabled);
+    std::function<void(const juce::String&, const juce::String&, int, bool, bool, const juce::String&)> onHoverInfo;
     void paint(juce::Graphics& g) override;
     void resized() override;
 
@@ -45,6 +47,18 @@ private:
     };
     std::vector<Item> items_;
 
+    struct SliderInteractListener final : public juce::MouseListener {
+        Pg800Panel& owner;
+        explicit SliderInteractListener(Pg800Panel& o) : owner(o) {}
+        void mouseEnter(const juce::MouseEvent& e) override { owner.notifyHover(e.eventComponent, true); }
+        void mouseExit(const juce::MouseEvent& e) override  { owner.notifyHover(e.eventComponent, false); }
+        void mouseDown(const juce::MouseEvent& e) override {
+            if (e.mods.isPopupMenu() || e.mods.isAltDown()) owner.openContextMenu(e.eventComponent);
+        }
+    } sliderListener_{ *this };
+
+    void notifyHover(juce::Component* comp, bool entered);
+    void openContextMenu(juce::Component* comp);
     void buildControls();
     static juce::String formatParamValue(const ControlDef& def, int val);
 };

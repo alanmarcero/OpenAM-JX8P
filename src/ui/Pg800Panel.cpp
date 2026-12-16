@@ -70,11 +70,28 @@ void Pg800Panel::buildControls() {
         item.slider = std::make_unique<juce::Slider>(juce::Slider::LinearVertical, juce::Slider::NoTextBox);
         item.slider->getProperties().set("miniFader", true);
         item.slider->getProperties().set("accentHex", juce::Colour(groups_[size_t(def.groupIdx)].accentArgb).toString());
-        if (def.isDiscrete4) item.slider->setRange(0.0, 3.0, 1.0);
-        else                 item.slider->setRange(0.0, 127.0, 1.0);
+        if (def.isDiscrete4) {
+            item.slider->setRange(0.0, 3.0, 1.0);
+            item.slider->setDoubleClickReturnValue(true, 1.0);
+        } else {
+            item.slider->setRange(0.0, 127.0, 1.0);
+            int defVal = 64;
+            for (const auto& sp : OpenJX8PProcessor::pg800Specs())
+                if (sp.paramId == def.paramId) { defVal = sp.defVal; break; }
+            item.slider->setDoubleClickReturnValue(true, double(defVal));
+        }
+        item.slider->setTooltip(juce::String(groups_[size_t(def.groupIdx)].title) + " " + def.label + " (Double-click reset, right-click Lock/CC)");
+        item.slider->addMouseListener(&sliderListener_, false);
 
         const uint8_t pid = def.paramId;
         const bool disc = def.isDiscrete4;
+        const auto apvtsId = OpenJX8PProcessor::pg800ParamIdFor(pid);
+        item.slider->onDragStart = [this, apvtsId]() {
+            if (apvtsId.isNotEmpty()) proc_.uiBeginParamGesture(apvtsId);
+        };
+        item.slider->onDragEnd = [this, apvtsId]() {
+            if (apvtsId.isNotEmpty()) proc_.uiEndParamGesture(apvtsId);
+        };
         item.slider->onValueChange = [this, pid, disc, s = item.slider.get()]() {
             if (updatingFromSnap_) return;
             int raw = int(std::lround(s->getValue()));
@@ -106,6 +123,41 @@ juce::String Pg800Panel::formatParamValue(const ControlDef& def, int val) {
     }
     int disp = (std::clamp(val, 0, 127) * 100) >> 7;
     return juce::String(disp).paddedLeft('0', 2);
+}
+
+void Pg800Panel::setScrollWheelEnabled(bool enabled) {
+    for (auto& it : items_)
+        if (it.slider) it.slider->setScrollWheelEnabled(enabled);
+}
+
+void Pg800Panel::notifyHover(juce::Component* comp, bool entered) {
+    if (!onHoverInfo) return;
+    if (!entered) {
+        onHoverInfo({}, {}, -1, false, false, {});
+        return;
+    }
+    for (const auto& it : items_) {
+        if (it.slider.get() != comp) continue;
+        const auto id = OpenJX8PProcessor::pg800ParamIdFor(it.def.paramId);
+        const int raw = int(std::lround(it.slider->getValue()));
+        const int val7 = it.def.isDiscrete4 ? (raw * 32 + 16) : raw;
+        onHoverInfo(juce::String(groups_[size_t(it.def.groupIdx)].title) + " " + it.def.label,
+                    formatParamValue(it.def, val7),
+                    id.isNotEmpty() ? proc_.midiCc().assignment(id) : -1,
+                    id.isNotEmpty() && proc_.midiCc().isLocked(id),
+                    id.isNotEmpty() && proc_.midiCc().isLearning(id),
+                    "PG-800 parameter (Double-click reset, right-click or Alt-click for Lock / CC)");
+        return;
+    }
+}
+
+void Pg800Panel::openContextMenu(juce::Component* comp) {
+    for (const auto& it : items_) {
+        if (it.slider.get() != comp) continue;
+        const auto id = OpenJX8PProcessor::pg800ParamIdFor(it.def.paramId);
+        if (id.isNotEmpty()) proc_.midiCc().showMenu(id, *it.slider);
+        return;
+    }
 }
 
 void Pg800Panel::syncFromSnapshot(const JX8PUiSnapshot& snap) {

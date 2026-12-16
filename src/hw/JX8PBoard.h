@@ -6,6 +6,7 @@
 #include "hw/JX8PAnalog.h"
 #include <array>
 #include <cstdint>
+#include <cstring>
 #include <deque>
 #include <string>
 #include <vector>
@@ -83,7 +84,28 @@ public:
     void sendMidiNoteOn(int ch, int note, int vel);
     void sendMidiNoteOff(int ch, int note);
     void sendMidiProgramChange(int ch, int program);
+    bool popMidiOutByte(uint8_t& out) noexcept;
     std::vector<uint8_t> drainMidiOut();
+    void selectCartridgeSlot(int slot0to31);
+    const std::array<uint8_t, 2048>& patchRam() const noexcept { return patchRam_; }
+    const std::array<uint8_t, 2048>& cartRam() const noexcept { return cartRam_; }
+    void loadPatchRam(const uint8_t* data, size_t len) noexcept {
+        if (data && len >= patchRam_.size()) std::memcpy(patchRam_.data(), data, patchRam_.size());
+    }
+    void loadCartRam(const uint8_t* data, size_t len) noexcept {
+        if (data && len >= cartRam_.size()) std::memcpy(cartRam_.data(), data, cartRam_.size());
+    }
+    void setWorkRamParam(int paramIndex, uint8_t val7) noexcept {
+        if (paramIndex >= 0 && paramIndex < 48) workRam_[0x070B + paramIndex] = val7 & 0x7Fu;
+    }
+    std::array<uint8_t, 59> captureEditTone59() const noexcept {
+        std::array<uint8_t, 59> t{};
+        std::memcpy(t.data(), workRam_.data() + 0x0700, 59);
+        return t;
+    }
+    void restoreEditTone59(const std::array<uint8_t, 59>& t) noexcept {
+        std::memcpy(workRam_.data() + 0x0700, t.data(), 59);
+    }
 
     // ---- Local 61-key Keyboard ($8174 Keyscan Gate Array) ----
     void setLocalKey(int midiNote, int velocity); // velocity 1..127 = down, 0 = up
@@ -212,8 +234,11 @@ private:
     bool    pg800LastClk_ = true;
     bool    pg800DataBit_ = true;
 
-    // MIDI OUT buffer (from CPU B UART TX)
-    std::vector<uint8_t> midiOutBuf_;
+    // Zero-allocation MIDI OUT ring buffer (from CPU B UART TX)
+    static constexpr size_t kMidiOutCap = 8192;
+    std::array<uint8_t, kMidiOutCap> midiOutRing_{};
+    size_t midiOutHead_ = 0;
+    size_t midiOutTail_ = 0;
 
     void wireHardware();
     void initFactoryInternalSram();
