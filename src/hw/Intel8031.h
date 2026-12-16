@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #pragma once
+#include "hw/ByteRing.h"
 #include <cstdint>
-#include <deque>
 #include <functional>
 
 namespace jx8p {
@@ -76,7 +76,7 @@ private:
     int  txBusyCycles_ = 0;
     int  rxPacingCycles_ = 0;
     bool turboSerial_ = false;
-    std::deque<uint8_t> rxQueue_;
+    FixedByteRing<16384> rxQueue_;
 
     uint8_t codeByte(uint16_t addr) const { return rom[addr & 0x1FFF]; }
     uint8_t fetch() { return codeByte(PC++); }
@@ -87,10 +87,10 @@ private:
 
     void updateParity();
     bool getCY() const { return (PSW & 0x80) != 0; }
-    void setCY(bool c) { if (c) PSW |= 0x80; else PSW &= 0x7F; }
+    void setCY(bool c) { PSW = c ? uint8_t(PSW | 0x80u) : uint8_t(PSW & 0x7Fu); }
     bool getAC() const { return (PSW & 0x40) != 0; }
-    void setAC(bool c) { if (c) PSW |= 0x40; else PSW &= 0xBF; }
-    void setOV(bool c) { if (c) PSW |= 0x04; else PSW &= 0xFB; }
+    void setAC(bool c) { PSW = c ? uint8_t(PSW | 0x40u) : uint8_t(PSW & 0xBFu); }
+    void setOV(bool c) { PSW = c ? uint8_t(PSW | 0x04u) : uint8_t(PSW & 0xFBu); }
 
     uint8_t readDirect(uint8_t addr, bool rmw = false);
     void    writeDirect(uint8_t addr, uint8_t val);

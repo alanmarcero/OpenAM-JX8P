@@ -1,0 +1,187 @@
+name: Build & Verify OpenAM-JX8P
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  unit-tests:
+    name: Pure C++17 Core Tests (Ubuntu)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure pure C++17 tests
+        run: cmake -B build-tests -DCMAKE_BUILD_TYPE=Release -DOPENJX8P_BUILD_PLUGIN=OFF -DOPENJX8P_BUILD_TESTS=ON
+      - name: Build pure C++17 tests
+        run: cmake --build build-tests -j 4
+      - name: Run CTest (SysEx, Params, Standalone Silicon)
+        run: ctest --test-dir build-tests --output-on-failure
+
+  windows:
+    name: Windows (VST3 + CLAP + Standalone)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Read Version
+        id: ver
+        shell: pwsh
+        run: |
+          $v = (Get-Content VERSION -First 1).Trim()
+          echo "version=$v" >> $env:GITHUB_OUTPUT
+      - name: Configure
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DOPENJX8P_BUILD_PLUGIN=ON -DOPENJX8P_SNAPSHOT=OFF
+      - name: Build VST3, CLAP, Standalone
+        run: cmake --build build --config Release --target OpenJX8P_VST3 OpenJX8P_CLAP OpenJX8P_Standalone -j 4
+      - name: Download pluginval
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri "https://github.com/Tracktion/pluginval/releases/download/v1.0.3/pluginval_Windows.zip" -OutFile pluginval.zip
+          Expand-Archive pluginval.zip -DestinationPath pluginval
+      - name: Run pluginval (strictness 8)
+        shell: pwsh
+        run: |
+          $vst3 = Get-ChildItem -Path build -Filter "OpenAM-JX8P.vst3" -Recurse | Select-Object -First 1
+          .\pluginval\pluginval.exe --strictness-level 8 --validate-in-process --validate $vst3.FullName
+      - name: Package Windows Release Zip
+        shell: pwsh
+        run: |
+          $v = "${{ steps.ver.outputs.version }}"
+          $stage = "OpenAM-JX8P-v$v-Windows"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          $vst3 = Get-ChildItem -Path build -Filter "OpenAM-JX8P.vst3" -Recurse | Select-Object -First 1
+          $exe = Get-ChildItem -Path build -Filter "OpenAM-JX8P.exe" -Recurse | Select-Object -First 1
+          $clap = Get-ChildItem -Path build -Filter "OpenAM-JX8P.clap" -Recurse | Select-Object -First 1
+          Copy-Item -Recurse $vst3.FullName "$stage/"
+          Copy-Item $exe.FullName "$stage/"
+          if ($clap) { Copy-Item -Recurse $clap.FullName "$stage/" }
+          Copy-Item README.md, LICENSE "$stage/"
+          Copy-Item presets/README.md "$stage/PRESETS-README.md"
+          Copy-Item fonts/OFL-*.txt "$stage/"
+          Compress-Archive -Path $stage -DestinationPath "$stage.zip" -Force
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OpenAM-JX8P-Windows
+          path: OpenAM-JX8P-v*-Windows.zip
+
+  macos:
+    name: macOS Universal (arm64 + x86_64 VST3 / AU / CLAP / Standalone + PKG)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Read Version
+        id: ver
+        run: echo "version=$(tr -d '[:space:]' < VERSION)" >> "$GITHUB_OUTPUT"
+      - name: Configure Universal
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DOPENJX8P_BUILD_PLUGIN=ON -DOPENJX8P_SNAPSHOT=OFF
+      - name: Build VST3, AU, CLAP, Standalone
+        run: cmake --build build --target OpenJX8P_VST3 OpenJX8P_AU OpenJX8P_CLAP OpenJX8P_Standalone -j 4
+      - name: Verify Universal lipo & codesign
+        run: |
+          ARTEFACTS="build/OpenJX8P_artefacts/Release"
+          for bin in \
+            "$ARTEFACTS/VST3/OpenAM-JX8P.vst3/Contents/MacOS/OpenAM-JX8P" \
+            "$ARTEFACTS/AU/OpenAM-JX8P.component/Contents/MacOS/OpenAM-JX8P" \
+            "$ARTEFACTS/CLAP/OpenAM-JX8P.clap/Contents/MacOS/OpenAM-JX8P" \
+            "$ARTEFACTS/Standalone/OpenAM-JX8P.app/Contents/MacOS/OpenAM-JX8P"; do
+            lipo -info "$bin"
+            lipo -info "$bin" | grep -q "arm64"
+            lipo -info "$bin" | grep -q "x86_64"
+          done
+          codesign --verify --deep --strict "$ARTEFACTS/VST3/OpenAM-JX8P.vst3"
+          codesign --verify --deep --strict "$ARTEFACTS/AU/OpenAM-JX8P.component"
+          codesign --verify --deep --strict "$ARTEFACTS/CLAP/OpenAM-JX8P.clap"
+          codesign --verify --deep --strict "$ARTEFACTS/Standalone/OpenAM-JX8P.app"
+      - name: Validate AU with auval (hard fail)
+        run: |
+          mkdir -p ~/Library/Audio/Plug-Ins/Components
+          cp -R "build/OpenJX8P_artefacts/Release/AU/OpenAM-JX8P.component" ~/Library/Audio/Plug-Ins/Components/
+          killall -9 AudioComponentRegistrar || true
+          auval -v aumu Jx8p Amrc
+          rm -rf ~/Library/Audio/Plug-Ins/Components/OpenAM-JX8P.component
+      - name: Package macOS Zip, Tarball, and PKG
+        run: |
+          V="${{ steps.ver.outputs.version }}"
+          ARTEFACTS="build/OpenJX8P_artefacts/Release"
+          STAGE="OpenAM-JX8P-v${V}-macOS-Universal"
+          mkdir -p "$STAGE"
+          cp -R "$ARTEFACTS/VST3/OpenAM-JX8P.vst3" "$STAGE/"
+          cp -R "$ARTEFACTS/AU/OpenAM-JX8P.component" "$STAGE/"
+          cp -R "$ARTEFACTS/CLAP/OpenAM-JX8P.clap" "$STAGE/"
+          cp -R "$ARTEFACTS/Standalone/OpenAM-JX8P.app" "$STAGE/"
+          cp README.md LICENSE "$STAGE/"
+          cp presets/README.md "$STAGE/PRESETS-README.md"
+          cp fonts/OFL-*.txt "$STAGE/"
+          ditto -c -k --sequesterRsrc --keepParent "$STAGE" "${STAGE}.zip"
+          tar -czf "${STAGE}.tar.gz" "$STAGE"
+          bash packaging/macos/build_pkg.sh "$ARTEFACTS" "OpenAM-JX8P-v${V}-macOS-Universal.pkg" "$V"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OpenAM-JX8P-macOS
+          path: |
+            OpenAM-JX8P-v*-macOS-Universal.zip
+            OpenAM-JX8P-v*-macOS-Universal.tar.gz
+            OpenAM-JX8P-v*-macOS-Universal.pkg
+
+  linux:
+    name: Linux (VST3 + LV2 + CLAP + Standalone)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install JUCE Linux Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libfreetype6-dev libfontconfig1-dev \
+            libx11-dev libxinerama-dev libxrandr-dev libxcursor-dev libxcomposite-dev \
+            libgl1-mesa-dev libcurl4-openssl-dev xvfb
+      - name: Read Version
+        id: ver
+        run: echo "version=$(tr -d '[:space:]' < VERSION)" >> "$GITHUB_OUTPUT"
+      - name: Configure
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DOPENJX8P_BUILD_PLUGIN=ON -DOPENJX8P_SNAPSHOT=OFF
+      - name: Build VST3, LV2, CLAP, Standalone
+        run: cmake --build build --target OpenJX8P_VST3 OpenJX8P_LV2 OpenJX8P_CLAP OpenJX8P_Standalone -j 4
+      - name: Download & Run pluginval (strictness 8)
+        run: |
+          curl -sSL -o pluginval.zip "https://github.com/Tracktion/pluginval/releases/download/v1.0.3/pluginval_Linux.zip"
+          unzip -o pluginval.zip -d pluginval
+          chmod +x pluginval/pluginval
+          xvfb-run -a ./pluginval/pluginval --strictness-level 8 --validate-in-process --validate "build/OpenJX8P_artefacts/Release/VST3/OpenAM-JX8P.vst3"
+      - name: Package Linux Tarball
+        run: |
+          V="${{ steps.ver.outputs.version }}"
+          ARTEFACTS="build/OpenJX8P_artefacts/Release"
+          STAGE="OpenAM-JX8P-v${V}-Linux-x86_64"
+          mkdir -p "$STAGE"
+          cp -R "$ARTEFACTS/VST3/OpenAM-JX8P.vst3" "$STAGE/"
+          cp -R "$ARTEFACTS/LV2/OpenAM-JX8P.lv2" "$STAGE/"
+          cp -R "$ARTEFACTS/CLAP/OpenAM-JX8P.clap" "$STAGE/"
+          cp "$ARTEFACTS/Standalone/OpenAM-JX8P" "$STAGE/"
+          cp README.md LICENSE "$STAGE/"
+          cp presets/README.md "$STAGE/PRESETS-README.md"
+          cp fonts/OFL-*.txt "$STAGE/"
+          tar -czf "${STAGE}.tar.gz" "$STAGE"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OpenAM-JX8P-Linux
+          path: OpenAM-JX8P-v*-Linux-x86_64.tar.gz
+
+  release:
+    name: Publish GitHub Release Assets
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [ unit-tests, windows, macos, linux ]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*

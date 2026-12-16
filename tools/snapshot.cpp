@@ -2,292 +2,640 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 #include "suite/MidiOutFramer.h"
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <future>
 #include <memory>
+#include <thread>
+#include <vector>
 
-static int gFails = 0;
-static void check(bool ok, const char* msg) {
+namespace {
+
+int gFails = 0;
+
+void check(bool ok, const char* msg) {
     std::printf("  [%s] %s\n", ok ? " OK " : "FAIL", msg);
     if (!ok) ++gFails;
 }
 
-static JX8PUiSnapshot makeDemoSnapshot() {
-    JX8PUiSnapshot s;
-    s.romLoaded = true;
-    s.romSource = "Demo Preview (No ROM)";
-    const char* vfd = "A-17 SOUNDTRACK ";
-    std::memcpy(s.vfdChars, vfd, 16);
-    s.activeBank = 2;
-    s.activeToneNum = 16;
-    s.keyAssignMode = 0;
-    s.leds.poly = true;
-    s.cartridgeInserted = true;
-    s.chorusMode = jx8p::JX8PAnalog::ChorusMode::Chorus2;
-    s.dco1Wave = jx8p::JX8PAnalog::Wave::Saw;
-    s.dco2Wave = jx8p::JX8PAnalog::Wave::Saw;
-    s.params[0x15] = 74;
-    s.params[0x16] = 36;
-    s.params[0x1F] = 110;
-    s.params[0x24] = 96;
-    const char* demoNames[32] = {
-        "PIANO 1", "EP 1", "SYN BRASS", "BRASS 2", "STRINGS 1", "STRINGS 2", "POLY SYN", "ORGAN 1",
-        "CLAV", "HARPSI", "MARIMBA", "VIBES", "BELLS", "CHIMES", "FLUTE", "OBOE",
-        "SOUNDTRACK", "STAB BRASS", "WARM PAD", "SWEEP PAD", "SYN BASS", "SLAP BASS", "LEAD 1", "SYNC LEAD",
-        "VOX PAD", "CELLO", "HARP", "KOTO", "CHORUS EP", "METALLIC", "SPACE", "ATMOS"
-    };
-    for (int i = 0; i < 32; ++i) s.bankToneNames[size_t(i)] = demoNames[i];
-    for (int n : { 48, 55, 59, 62, 64 }) s.activeNotes[size_t(n)] = true;
-    for (int i = 0; i < 1024; ++i)
-        s.scope[size_t(i)] = 0.45f * std::sin(float(i) * 0.08f) + 0.25f * std::sin(float(i) * 0.16f);
-    s.peakL = 0.62f;
-    s.peakR = 0.58f;
-    s.cpuLoadPct = 8.4f;
-    s.statusToast = "Preview Mode - Load JX-8P v2.1 ROMs for live hardware emulation";
-    return s;
+// Tracks strict 1:1 beginChangeGesture/endChangeGesture invariants across all APVTS params.
+class GestureRecorder final : public juce::AudioProcessorParameter::Listener {
+public:
+    explicit GestureRecorder(juce::AudioProcessor& proc) : proc_(proc) {
+        for (auto* p : proc_.getParameters()) p->addListener(this);
+    }
+    ~GestureRecorder() override {
+        for (auto* p : proc_.getParameters()) p->removeListener(this);
+    }
+
+    void reset() {
+        begins = 0;
+        ends = 0;
+        valuesInsideGesture = 0;
+        valuesOutsideGesture = 0;
+        nestedErrors = 0;
+        unmatchedEndErrors = 0;
+        activeCount = 0;
+    }
+
+    void parameterValueChanged(int, float) override {
+        if (activeCount > 0) {
+            ++valuesInsideGesture;
+            return;
+        }
+        ++valuesOutsideGesture;
+    }
+
+    void parameterGestureChanged(int, bool starting) override {
+        if (starting) {
+            ++begins;
+            if (activeCount > 0) ++nestedErrors;
+            ++activeCount;
+            return;
+        }
+        ++ends;
+        if (activeCount <= 0) {
+            ++unmatchedEndErrors;
+            return;
+        }
+        --activeCount;
+    }
+
+    int begins = 0;
+    int ends = 0;
+    int valuesInsideGesture = 0;
+    int valuesOutsideGesture = 0;
+    int nestedErrors = 0;
+    int unmatchedEndErrors = 0;
+    int activeCount = 0;
+
+private:
+    juce::AudioProcessor& proc_;
+};
+
+juce::MouseEvent makeEvent(juce::Component& target, juce::Point<float> pos,
+                           juce::ModifierKeys mods, int clicks = 1) {
+    auto src = juce::Desktop::getInstance().getMainMouseSource();
+    return juce::MouseEvent(src, pos, mods, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                            &target, &target, juce::Time::getCurrentTime(),
+                            pos, juce::Time::getCurrentTime(), clicks, false);
 }
 
-static int runVerifyUi() {
-    std::printf("=== OpenJX8P Suite & UI Regression Verification ===\n");
-    OpenJX8PProcessor proc;
-    proc.setPlayConfigDetails(0, 2, 48000.0, 256);
-    proc.prepareToPlay(48000.0, 256);
-
-    // 1. All 35 PG-800 sliders + master/performance params exist in APVTS
-    int pgFound = 0;
-    for (const auto& sp : OpenJX8PProcessor::pg800Specs()) {
-        if (proc.apvts.getParameter(sp.id) != nullptr) ++pgFound;
-    }
-    check(pgFound == 35, "All 35 PG-800 sliders bridged into grouped APVTS");
-    check(proc.apvts.getParameter("master_volume") != nullptr, "master_volume exists in APVTS");
-    check(proc.apvts.getParameter("porta_time") != nullptr, "porta_time exists in APVTS");
-
-    // 2. v2 state clean separation (hwStateB64/editTone59B64/romPath NOT polluted onto APVTS)
-    if (auto* p = proc.apvts.getParameter("pg_23")) {
-        p->setValueNotifyingHost(p->convertTo0to1(91.0f));
-    }
-    auto ext = proc.getExtendedSettings();
-    ext.rt.ignoreProgramChange = true;
-    ext.rt.limiterMode = static_cast<int>(suite::SafetyLimiter::Mode::Brickwall);
-    ext.qwertyCaptureEnabled = false;
-    proc.applyExtendedSettings(ext);
-
-    juce::MemoryBlock stateV2;
-    proc.getStateInformation(stateV2);
-    auto xmlV2 = juce::AudioProcessor::getXmlFromBinary(stateV2.getData(), int(stateV2.getSize()));
-    check(xmlV2 != nullptr && xmlV2->hasTagName("OpenJX8PState"), "v2 state uses clean <OpenJX8PState> wrapper");
-    auto* apvtsXml = xmlV2 ? xmlV2->getChildByName("PARAMS") : nullptr;
-    check(apvtsXml != nullptr && !apvtsXml->hasAttribute("hwStateB64") && !apvtsXml->hasAttribute("romPath"),
-          "Non-parameter hwStateB64/romPath separated from APVTS <PARAMS> XML");
-    check(xmlV2 != nullptr && xmlV2->hasAttribute("editTone59B64"),
-          "v2 state carries live 59-byte editTone59B64 snapshot");
-
-    // Restore v2 into fresh processor
-    OpenJX8PProcessor proc2;
-    proc2.setPlayConfigDetails(0, 2, 48000.0, 256);
-    proc2.prepareToPlay(48000.0, 256);
-    proc2.setStateInformation(stateV2.getData(), int(stateV2.getSize()));
-    auto* cutoffRaw = proc2.apvts.getRawParameterValue("pg_23");
-    check(cutoffRaw != nullptr && std::abs(cutoffRaw->load() - 91.0f) < 1.0f,
-          "v2 state restores PG-800 APVTS values accurately");
-    check(proc2.getExtendedSettings().rt.ignoreProgramChange,
-          "v2 state restores ExtendedSettings (ignoreProgramChange)");
-    check(proc2.getExtendedSettings().rt.limiterMode == static_cast<int>(suite::SafetyLimiter::Mode::Brickwall),
-          "v2 state restores ExtendedSettings (limiterMode)");
-
-    // 2b. lockMasterSection preserves master volume & limiter across setStateInformation()
-    {
-        auto lockExt = proc2.getExtendedSettings();
-        lockExt.rt.lockMasterSection = true;
-        lockExt.rt.masterVolumeDb = -5.0f;
-        lockExt.rt.limiterMode = static_cast<int>(suite::SafetyLimiter::Mode::SoftClip);
-        proc2.applyExtendedSettings(lockExt);
-        if (auto* mp = proc2.apvts.getParameter("master_volume"))
-            mp->setValueNotifyingHost(0.35f);
-        proc2.setStateInformation(stateV2.getData(), int(stateV2.getSize()));
-        const auto after = proc2.getExtendedSettings();
-        const float lockedVol = proc2.apvts.getParameter("master_volume") != nullptr
-                                    ? proc2.apvts.getParameter("master_volume")->getValue()
-                                    : 0.0f;
-        check(after.rt.lockMasterSection
-                  && std::abs(after.rt.masterVolumeDb - (-5.0f)) < 0.01f
-                  && after.rt.limiterMode == static_cast<int>(suite::SafetyLimiter::Mode::SoftClip)
-                  && std::abs(lockedVol - 0.35f) < 0.01f,
-              "lockMasterSection preserves master volume & limiter across setStateInformation()");
-
-        // Regression: pastePatchFromClipboard preserves locked master_volume & locked parameters
-        if (auto* mp = proc2.apvts.getParameter("master_volume")) mp->setValueNotifyingHost(0.90f);
-        proc2.copyPatchToClipboard();
-        if (auto* mp = proc2.apvts.getParameter("master_volume")) mp->setValueNotifyingHost(0.27f);
-        if (auto* pg = proc2.apvts.getParameter("pg_23")) pg->setValueNotifyingHost(0.65f);
-        proc2.midiCc().setLocked("pg_23", true);
-        proc2.pastePatchFromClipboard();
-        const float pasteVol = proc2.apvts.getParameter("master_volume") != nullptr
-                                   ? proc2.apvts.getParameter("master_volume")->getValue()
-                                   : 0.0f;
-        const float pastePg23 = proc2.apvts.getParameter("pg_23") != nullptr
-                                    ? proc2.apvts.getParameter("pg_23")->getValue()
-                                    : 0.0f;
-        check(std::abs(pasteVol - 0.27f) < 0.01f && std::abs(pastePg23 - 0.65f) < 0.02f,
-              "pastePatchFromClipboard preserves locked master_volume and locked PG-800 parameters");
-        proc2.midiCc().setLocked("pg_23", false);
-
-        lockExt.rt.lockMasterSection = false;
-        proc2.applyExtendedSettings(lockExt);
-    }
-
-    // 3. v1 backward compatibility (<PARAMS hwStateB64="...">)
-    juce::XmlElement legacyXml("PARAMS");
-    legacyXml.setAttribute("hwStateB64", "");
-    auto* paramEl = legacyXml.createNewChildElement("PARAM");
-    paramEl->setAttribute("id", "master_volume");
-    paramEl->setAttribute("value", 0.55);
-    juce::MemoryBlock legacyMb;
-    juce::AudioProcessor::copyXmlToBinary(legacyXml, legacyMb);
-    proc2.setStateInformation(legacyMb.getData(), int(legacyMb.getSize()));
-    check(std::abs(proc2.apvts.getRawParameterValue("master_volume")->load() - 0.55f) < 0.02f,
-          "v1 legacy <PARAMS> blob restores master_volume cleanly");
-
-    // 4. Zero-allocation streaming MidiOutFramer handles multi-block SysEx + interleaved 0xF8 clock
-    suite::MidiOutFramer<> framer;
-    juce::MidiBuffer outMidi;
-    const uint8_t stream[] = { 0xF0, 0x41, 0x35, 0xF8, 0x00, 0x21, 0x20, 0x01, 0xF7, 0x90, 0x3C, 0x64 };
-    for (uint8_t b : stream) framer.pushByteToMidiBuffer(b, 4, outMidi);
-    int sysexCount = 0, rtCount = 0, noteCount = 0;
-    for (const auto meta : outMidi) {
-        const auto m = meta.getMessage();
-        if (m.isSysEx()) ++sysexCount;
-        else if (m.isMidiClock()) ++rtCount;
-        else if (m.isNoteOn()) ++noteCount;
-    }
-    check(sysexCount == 1 && rtCount == 1 && noteCount == 1,
-          "MidiOutFramer emits complete SysEx + interleaved 0xF8 clock + NoteOn without drops");
-
-    // 5. PatchBankManager banks (Preset A/B, Internal, M-16C Cartridge) + SysEx export
-    proc.rebuildPatchManagerBanks();
-    bool hasCartBank = false, hasPresetA = false;
-    for (const auto& b : proc.patchManager().banks()) {
-        if (b.id == "cartridge") hasCartBank = true;
-        if (b.id == "preset_a") hasPresetA = true;
-    }
-    check(hasPresetA && hasCartBank, "PatchBankManager exposes Preset A/B + Virtual M-16C Cartridge banks");
-    juce::File tmpSyx = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("jx8p_verify_tone.syx");
-    tmpSyx.deleteFile();
-    check(proc.exportCurrentToneSysex(tmpSyx) && tmpSyx.getSize() == 67,
-          "Roland JX-8P APR 67-byte .syx export succeeds");
-    check(proc.loadSysexFromFile(tmpSyx), "Roland JX-8P .syx re-import succeeds");
-    tmpSyx.deleteFile();
-
-    // 6. Undo / Redo + A/B Compare + Audio block safety
-    proc.selectAbSlot(0);
-    proc.selectAbSlot(1);
-    check(proc.abActiveSlot() == 1, "A/B Compare switches active slot");
-    juce::AudioBuffer<float> audio(2, 128);
+// Measures fundamental frequency proxy via zero-crossing rate on rendered mono sum.
+double estimateZeroCrossHz(OpenJX8PProcessor& proc, int numBlocks, int blockSize = 256) {
+    juce::AudioBuffer<float> buf(2, blockSize);
     juce::MidiBuffer midi;
-    midi.addEvent(juce::MidiMessage::noteOn(1, 60, juce::uint8(100)), 12);
-    midi.addEvent(juce::MidiMessage::allSoundOff(1), 64);
-    audio.clear();
-    proc.processBlock(audio, midi);
-    check(std::isfinite(audio.getMagnitude(0, 128)), "processBlock runs finite & safe with note + CC 120");
+    std::vector<float> mono;
+    mono.reserve(size_t(numBlocks * blockSize));
+    for (int b = 0; b < numBlocks; ++b) {
+        buf.clear();
+        midi.clear();
+        proc.processBlock(buf, midi);
+        const float* l = buf.getReadPointer(0);
+        const float* r = buf.getReadPointer(1);
+        for (int i = 0; i < blockSize; ++i) mono.push_back(0.5f * (l[i] + r[i]));
+    }
+    int crossings = 0;
+    const size_t start = mono.size() / 3;
+    for (size_t i = start + 1; i < mono.size(); ++i) {
+        if (mono[i - 1] <= 0.0f && mono[i] > 0.0f) ++crossings;
+    }
+    const double secs = double(mono.size() - start) / 48000.0;
+    return (secs > 1e-4) ? (double(crossings) / secs) : 0.0;
+}
 
-    // 7. Editor aspect-locked resizing, PG-800 mode toggle, QWERTY default OFF, overlays
-    std::unique_ptr<OpenJX8PEditor> ed(static_cast<OpenJX8PEditor*>(proc.createEditor()));
-    check(ed != nullptr, "OpenJX8PEditor constructs cleanly");
-    if (ed) {
-        check(!ed->getWantsKeyboardFocus(), "QWERTY keyboard capture defaults OFF in plugin editor");
-        check(ed->getWidth() == OpenJX8PEditor::kWidth && ed->getHeight() == OpenJX8PEditor::kHeight,
-              "Editor opens at exact 1:1 logical dimensions (faceplate + toolbar + hover bar)");
-        ed->setSize(930, 477);
-        check(ed->getWidth() == 930, "Editor resizes cleanly (aspect-locked)");
-        ed->setShowPg800(true);
-        check(ed->faceplate().isPg800Visible() && ed->getHeight() > 500,
-              "PG-800 toggle expands editor height cleanly");
-        ed->setBrowserOverlayVisible(true);
-        ed->setBrowserOverlayVisible(false);
-        ed->setSettingsOverlayVisible(true);
-        ed->setSettingsOverlayVisible(false);
-        check(true, "PatchBrowser and ExtendedSettings overlays open/close cleanly");
+float pumpBlocksPeak(OpenJX8PProcessor& proc, int blocks, juce::MidiBuffer* firstMidi = nullptr) {
+    juce::AudioBuffer<float> buf(2, 256);
+    float pk = 0.0f;
+    for (int b = 0; b < blocks; ++b) {
+        buf.clear();
+        juce::MidiBuffer midi;
+        if (b == 0 && firstMidi != nullptr) midi.swapWith(*firstMidi);
+        proc.processBlock(buf, midi);
+        pk = std::max(pk, std::max(buf.getMagnitude(0, 0, 256), buf.getMagnitude(1, 0, 256)));
+    }
+    return pk;
+}
+
+int runComprehensiveTests() {
+    std::printf("=== OpenAM-JX8P Comprehensive Hardening & UI Verification ===\n");
+
+    const auto tmpRoot = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                             .getChildFile("openam_jx8p_test_" + juce::String(juce::Time::currentTimeMillis()));
+    tmpRoot.createDirectory();
+
+    {
+        OpenJX8PProcessor proc;
+        proc.setTestStorageRoot(tmpRoot);
+        proc.setPlayConfigDetails(0, 2, 48000.0, 256);
+        proc.prepareToPlay(48000.0, 256);
+
+        // 1) All 44 Tone params + Level 2 params + performance params exist in APVTS
+        int toneFound = 0;
+        for (const auto& sp : jx8p::toneParamSpecs()) {
+            if (proc.apvts.getParameter(sp.apvtsId) != nullptr) ++toneFound;
+        }
+        check(toneFound == 44, "All 44 Tone params exist in APVTS");
+        check(proc.apvts.getParameter("master_volume") != nullptr
+                  && proc.apvts.getParameter("bend_range") != nullptr
+                  && proc.apvts.getParameter("porta_on") != nullptr
+                  && proc.apvts.getParameter("bend_lfo_depth") != nullptr
+                  && proc.apvts.getParameter("unison_detune") != nullptr
+                  && proc.apvts.getParameter("master_tune") != nullptr,
+              "Level 2 & performance params exist in APVTS");
+
+        // 2) Cold-boot VFD shows "  P17 SOUNDTRACK" (ignoring case) and all 632 presets loaded
+        const auto bootSnap = proc.getUiSnapshot();
+        const juce::String bootVfd(bootSnap.vfdChars, 16);
+        check(bootVfd.startsWith("  P17 ") && bootVfd.toUpperCase().contains("SOUNDTRACK"),
+              "Cold-boot VFD displays '  P17 SOUNDTRACK'");
+        int totalPresets = 0;
+        for (const auto& bb : proc.bundledBanks()) totalPresets += int(bb.tones.size());
+        check(totalPresets == 632, "All 632 open-web presets pre-bundled via Jx8pPresetData");
+
+        // 3) Bug #1: importNvramBackup() completes cleanly without deadlocking boardMutex_
+        const auto nvramFile = tmpRoot.getChildFile("test_nvram.bin");
+        check(proc.exportNvramBackup(nvramFile) && nvramFile.getSize() == 4096, "exportNvramBackup writes 4096 bytes");
+        check(proc.importNvramBackup(nvramFile), "importNvramBackup completes with zero deadlock");
+
+        // 4) Bug #3: try_to_lock miss in processBlock MUST clear midiMessages!
+        {
+            std::promise<void> lockedReady;
+            std::promise<void> releaseLock;
+            auto releaseFut = releaseLock.get_future();
+            std::thread holder([&]() {
+                auto lk = proc.acquireBoardLockForTest();
+                lockedReady.set_value();
+                releaseFut.wait();
+            });
+            lockedReady.get_future().wait();
+
+            juce::AudioBuffer<float> audio(2, 128);
+            juce::MidiBuffer midi;
+            midi.addEvent(juce::MidiMessage::noteOn(1, 60, juce::uint8(100)), 0);
+            proc.processBlock(audio, midi);
+            releaseLock.set_value();
+            holder.join();
+            check(midi.isEmpty(), "try_to_lock miss clears midiMessages (zero MIDI echo leak)");
+        }
+
+        // 5) Bug #6: renderPreviewWav() runs offline without mutating live board/standalone state
+        {
+            const auto beforeTone = proc.getUiSnapshot().params;
+            const auto wavFile = proc.renderPreviewWav();
+            const auto afterTone = proc.getUiSnapshot().params;
+            check(wavFile.existsAsFile() && wavFile.getSize() > 44 && beforeTone == afterTone,
+                  "renderPreviewWav renders isolated WAV without mutating live board");
+            wavFile.deleteFile();
+        }
+
+        // 6) Bug #8: ROM-less Undo/Redo/A-B/State Recall preserves restored patches (never wiped by defVal!)
+        {
+            proc.selectBankAndSlot("preset_a", 0); // Piano 1
+            proc.sendPg800Param(23, 111); // VCF cutoff = 111
+            proc.pushUndoCheckpoint("test_cutoff");
+            proc.selectAbSlot(0);
+            proc.selectAbSlot(1);
+            proc.sendPg800Param(23, 33);
+            proc.selectAbSlot(0);
+            check(std::abs(proc.apvts.getRawParameterValue("pg_23")->load() - 111.0f) < 1.5f,
+                  "ROM-less A/B compare preserves edited VCF cutoff");
+
+            proc.sendPg800Param(23, 45);
+            proc.pushUndoCheckpoint("test_cutoff2");
+            check(proc.performUndo() && std::abs(proc.apvts.getRawParameterValue("pg_23")->load() - 111.0f) < 1.5f,
+                  "ROM-less Undo restores previous cutoff cleanly");
+            check(proc.performRedo() && std::abs(proc.apvts.getRawParameterValue("pg_23")->load() - 45.0f) < 1.5f,
+                  "ROM-less Redo restores edited cutoff cleanly");
+
+            // State round-trip + Lock Param preservation
+            juce::MemoryBlock state;
+            proc.getStateInformation(state);
+            OpenJX8PProcessor proc2;
+            proc2.setTestStorageRoot(tmpRoot);
+            proc2.setPlayConfigDetails(0, 2, 48000.0, 256);
+            proc2.prepareToPlay(48000.0, 256);
+            proc2.setStateInformation(state.getData(), int(state.getSize()));
+            check(std::abs(proc2.apvts.getRawParameterValue("pg_23")->load() - 45.0f) < 1.5f,
+                  "ROM-less getStateInformation / setStateInformation preserves edited tone");
+
+            // Lock Param preserves locked pg_23 across patch load & Paste
+            proc2.midiCc().setLocked("pg_23", true);
+            proc2.selectBankAndSlot("preset_a", 16);
+            check(std::abs(proc2.apvts.getRawParameterValue("pg_23")->load() - 45.0f) < 1.5f,
+                  "Lock Param preserves locked parameter across patch changes");
+            proc2.midiCc().setLocked("pg_23", false);
+        }
+
+        // 7) Bug #11: Patch Browser Title-Case stdCategory filter & 59-byte content hash + saveCurrentPatchToUserBank
+        {
+            suite::PatchQueryFilter fq;
+            fq.bankId = "preset_a";
+            fq.category = "Keys";
+            const auto keysMatches = proc.patchManager().query(fq);
+            check(!keysMatches.empty(), "Patch Browser Title-Case stdCategory ('Keys') returns Factory Preset A pianos");
+
+            suite::PatchQueryFilter fqAll;
+            fqAll.bankId = "preset_a";
+            const auto allA = proc.patchManager().query(fqAll);
+            check(allA.size() == 32 && allA[0].contentHash != allA[16].contentHash,
+                  "Patch Browser contentHash hashes 59-byte tone content");
+
+            check(proc.saveCurrentPatchToUserBank("TestBrass", "Brass", "user_default"),
+                  "saveCurrentPatchToUserBank saves patch & stores category metadata cleanly");
+        }
+
+        // 8) Bug #12: Strict 3-item Right-click / Alt-click menu contract (ZERO extra items!)
+        {
+            juce::PopupMenu menu;
+            std::vector<float> vals;
+            proc.midiCc().buildContextMenu(menu, "pg_23", vals);
+            std::vector<juce::String> topLabels;
+            juce::PopupMenu::MenuItemIterator it(menu);
+            while (it.next()) {
+                if (!it.getItem().isSeparator) topLabels.push_back(it.getItem().text);
+            }
+            check(topLabels.size() == 3
+                      && topLabels[0] == "Lock Param"
+                      && topLabels[1] == "CC Assignment"
+                      && topLabels[2] == "Value",
+                  "Right-click / Alt-click menu contains strictly 3 items: Lock Param, CC Assignment, Value");
+        }
+
+        // 9) classifyDroppedFiles() pure test
+        {
+            juce::StringArray drop;
+            drop.add("/tmp/notes.txt");
+            drop.add("/tmp/.DS_Store");
+            drop.add("/tmp/bank.syx");
+            drop.add("/tmp/jx8p21a.rom");
+            const auto plan = classifyDroppedFiles(drop);
+            check(plan.romFiles.size() == 1 && plan.patchFiles.size() == 1 && plan.ignoredCount == 2,
+                  "classifyDroppedFiles prioritizes ROMs, keeps .syx, and ignores .txt/.DS_Store");
+        }
+
+        // 10) Editor Construction, Debug ExtendedSettingsDialog Leak Check, Geometry, Gestures, Wheels, Keybed & QWERTY!
+        std::unique_ptr<OpenJX8PEditor> ed(static_cast<OpenJX8PEditor*>(proc.createEditor()));
+        check(ed != nullptr, "OpenJX8PEditor constructs cleanly");
+        if (ed != nullptr) {
+            // Bug #4: Open and close ExtendedSettingsDialog (catches any Debug JUCE_LEAK_DETECTOR leaks!)
+            ed->toggleSettingsOverlay(true);
+            check(ed->isSettingsOverlayOpen(), "ExtendedSettingsDialog opens cleanly");
+            ed->toggleSettingsOverlay(false);
+            check(!ed->isSettingsOverlayOpen(), "ExtendedSettingsDialog closes cleanly (zero child leaks)");
+
+            ed->toggleBrowserOverlay(true);
+            check(ed->isBrowserOverlayOpen(), "PatchBrowserComponent opens cleanly");
+            ed->toggleBrowserOverlay(false);
+
+            // Geometry & pairwise non-overlap checks across collapsed faceplate + expanded PG-800
+            ed->setPg800Expanded(true);
+            ed->refreshFromProcessorNow();
+
+            auto checkNoOverlap = [](const std::vector<juce::Rectangle<float>>& rects) -> bool {
+                for (size_t i = 0; i < rects.size(); ++i) {
+                    for (size_t j = i + 1; j < rects.size(); ++j) {
+                        if (rects[i].reduced(0.5f).intersects(rects[j].reduced(0.5f))) return false;
+                    }
+                }
+                return true;
+            };
+
+            std::vector<juce::Rectangle<float>> padRects;
+            int redLedCount = 0;
+            for (const auto& p : ed->membranePads()) {
+                padRects.push_back(p.rect);
+                if (p.hasRedSlitLed) ++redLedCount;
+            }
+            check(padRects.size() == 51 && redLedCount == 6 && checkNoOverlap(padRects),
+                  "All 51 membrane pads non-overlapping with strictly ONLY 6 hardware red slit LEDs");
+
+            std::vector<juce::Rectangle<float>> editRects;
+            for (const auto& c : ed->editMapCells()) editRects.push_back(c.rect);
+            check(editRects.size() == 59 && checkNoOverlap(editRects),
+                  "All 59 printed EDIT MAP entries non-overlapping and clickable");
+
+            std::vector<juce::Rectangle<float>> pgRects;
+            for (auto* c : ed->pg800Panel().allParamControls()) pgRects.push_back(c->getBounds().toFloat());
+            pgRects.push_back(ed->pg800Panel().manualButtonBounds().toFloat());
+            pgRects.push_back(ed->pg800Panel().writeButtonBounds().toFloat());
+            check(ed->pg800Panel().allParamControls().size() == 47 && checkNoOverlap(pgRects),
+                  "All 44 Tone + 3 Level-2 PG-800 controls + MANUAL/WRITE buttons non-overlapping");
+
+            // GlyphArrangement text-fit check on membrane pad labels using exact rendered font sizes
+            jx8p_ui::JX8PLook testLook;
+            bool textFits = true;
+            for (const auto& p : ed->membranePads()) {
+                const juce::String l1(p.line1);
+                const juce::String l2(p.line2);
+                if (l1 == "<" || l1 == ">" || l1 == "CART_DN" || l1 == "CART_UP") continue;
+                const bool twoLines = l2.isNotEmpty();
+                const float fontH = twoLines ? 7.6f
+                                             : (p.rect.getWidth() < 30.0f ? 10.6f
+                                             : (l1.length() >= 9 ? 6.2f
+                                             : (l1.length() >= 7 ? 7.4f : 8.6f)));
+                const auto f = testLook.condensedBold(fontH);
+                juce::GlyphArrangement ga;
+                ga.addLineOfText(f, l1, 0.0f, 0.0f);
+                if (ga.getBoundingBox(0, -1, true).getWidth() > p.rect.getWidth() - 2.2f) textFits = false;
+                if (twoLines) {
+                    juce::GlyphArrangement ga2;
+                    ga2.addLineOfText(f, l2, 0.0f, 0.0f);
+                    if (ga2.getBoundingBox(0, -1, true).getWidth() > p.rect.getWidth() - 2.2f) textFits = false;
+                }
+            }
+            check(textFits, "GlyphArrangement verifies all membrane pad legends fit their pads");
+
+            // Every-control-slot MouseEvent sweep + strict 1:1 GestureRecorder!
+            {
+                GestureRecorder rec(proc);
+                std::vector<jx8p_ui::JX8PControl*> sweepControls = ed->pg800Panel().allParamControls();
+                for (auto* c : ed->leftCheekControls()) sweepControls.push_back(c);
+
+                bool rightClickSafe = true;
+                for (auto* ctrl : sweepControls) {
+                    const float before = ctrl->normValue();
+                    // Alt-click must NOT change value or fire any gesture
+                    const auto ctr = ctrl->getLocalBounds().toFloat().getCentre();
+                    ctrl->mouseDown(makeEvent(*ctrl, ctr, juce::ModifierKeys::altModifier));
+                    juce::PopupMenu::dismissAllActiveMenus();
+                    if (std::abs(ctrl->normValue() - before) > 1e-4f) rightClickSafe = false;
+
+                    // Left drag produces strictly 1 beginChangeGesture and 1 endChangeGesture
+                    const int bBefore = rec.begins;
+                    const int eBefore = rec.ends;
+                    ctrl->mouseDown(makeEvent(*ctrl, ctr, juce::ModifierKeys::leftButtonModifier));
+                    ctrl->mouseDrag(makeEvent(*ctrl, { ctr.x, ctr.y - 18.0f }, juce::ModifierKeys::leftButtonModifier));
+                    ctrl->mouseUp(makeEvent(*ctrl, { ctr.x, ctr.y - 18.0f }, juce::ModifierKeys::noModifiers));
+                    if ((rec.begins - bBefore) != 1 || (rec.ends - eBefore) != 1) rightClickSafe = false;
+                }
+                check(rightClickSafe && rec.nestedErrors == 0 && rec.unmatchedEndErrors == 0
+                          && rec.activeCount == 0 && rec.valuesOutsideGesture == 0,
+                      "Every-control-slot MouseEvent sweep passes 1:1 GestureRecorder & non-mutating Alt-click");
+
+                // Mid-drag collapse cleanly closes active gesture!
+                auto* freqCtrl = ed->pg800Panel().allParamControls().front();
+                freqCtrl->mouseDown(makeEvent(*freqCtrl, { 10.0f, 40.0f }, juce::ModifierKeys::leftButtonModifier));
+                ed->setPg800Expanded(false);
+                check(rec.begins == rec.ends && rec.activeCount == 0,
+                      "Collapsing PG-800 mid-drag cleanly terminates open automation gesture");
+            }
+
+            // Right-click on PG-800 toggle pill does NOT expand it!
+            {
+                const bool wasExp = ed->isPg800Expanded();
+                auto& btn = ed->pg800ToggleButton();
+                btn.mouseDown(makeEvent(btn, btn.getLocalBounds().toFloat().getCentre(),
+                                        juce::ModifierKeys::rightButtonModifier));
+                check(ed->isPg800Expanded() == wasExp, "Right-click on PG-800 toggle does not expand/collapse");
+            }
+
+            // Hover-transition repaint gating check
+            {
+                const auto pad0 = ed->membranePads()[0].rect.getCentre();
+                const auto pad1 = ed->membranePads()[1].rect.getCentre();
+                ed->stageComponent().mouseMove(makeEvent(ed->stageComponent(), pad0, juce::ModifierKeys::noModifiers));
+                const int r1 = ed->hoverRepaintCount();
+                ed->stageComponent().mouseMove(makeEvent(ed->stageComponent(), pad0.translated(2.0f, 0.0f), juce::ModifierKeys::noModifiers));
+                const int r2 = ed->hoverRepaintCount();
+                ed->stageComponent().mouseMove(makeEvent(ed->stageComponent(), pad1, juce::ModifierKeys::noModifiers));
+                const int r3 = ed->hoverRepaintCount();
+                check(r2 == r1 && r3 == r1 + 1, "Hover-transition repaint gating skips intra-region mouse moves");
+            }
+
+            // ProcessBlock-pumped Pitch Wheel, Classic Bender, and Mod Wheel verification!
+            {
+                // Use pure sawtooth Init Tone for clean pitch-frequency measurement
+                proc.initPatch();
+                proc.setBendRangeIndex(3); // 7 semitones for huge unmistakable delta
+                proc.sendLocalKey(60, 110);
+                const double baseHz = estimateZeroCrossHz(proc, 14);
+
+                auto& wb = ed->wheelBay();
+                const auto pCtr = wb.pitchWheelRect().getCentre();
+                wb.mouseDown(makeEvent(wb, pCtr, juce::ModifierKeys::leftButtonModifier));
+                wb.mouseDrag(makeEvent(wb, { pCtr.x, pCtr.y - 60.0f }, juce::ModifierKeys::leftButtonModifier));
+                const double bentHz = estimateZeroCrossHz(proc, 14);
+                check(wb.pitchValue() > 0.5f && bentHz > baseHz * 1.18,
+                      "Pitch Wheel drag produces measurable upward pitch bend in rendered audio");
+
+                wb.mouseUp(makeEvent(wb, { pCtr.x, pCtr.y - 60.0f }, juce::ModifierKeys::noModifiers));
+                check(std::abs(wb.pitchValue()) < 1e-4f, "Pitch Wheel spring-returns to exact 0.0f on mouseUp");
+
+                // Pitch wheel scroll never latches
+                juce::MouseWheelDetails wd{};
+                wd.deltaY = 0.5f;
+                wb.mouseWheelMove(makeEvent(wb, pCtr, juce::ModifierKeys::noModifiers), wd);
+                check(std::abs(wb.pitchValue()) < 1e-4f, "Pitch Wheel ignores scroll wheel (never latches)");
+
+                // Mod Wheel drag latches > 0.25f, 3 scroll ticks monotonic, double-click resets < 0.01f
+                const auto mCtr = wb.modWheelRect().getCentre();
+                wb.mouseDown(makeEvent(wb, mCtr, juce::ModifierKeys::leftButtonModifier));
+                wb.mouseDrag(makeEvent(wb, { mCtr.x, mCtr.y - 48.0f }, juce::ModifierKeys::leftButtonModifier));
+                wb.mouseUp(makeEvent(wb, { mCtr.x, mCtr.y - 48.0f }, juce::ModifierKeys::noModifiers));
+                pumpBlocksPeak(proc, 4);
+                const float latchedMod = wb.modValue();
+                const float beforeScroll = latchedMod;
+                wb.mouseWheelMove(makeEvent(wb, mCtr, juce::ModifierKeys::noModifiers), wd);
+                const float s1 = wb.modValue();
+                wb.mouseWheelMove(makeEvent(wb, mCtr, juce::ModifierKeys::noModifiers), wd);
+                const float s2 = wb.modValue();
+                wb.mouseWheelMove(makeEvent(wb, mCtr, juce::ModifierKeys::noModifiers), wd);
+                const float s3 = wb.modValue();
+                wb.mouseDoubleClick(makeEvent(wb, mCtr, juce::ModifierKeys::leftButtonModifier, 2));
+                check(latchedMod > 0.25f && s1 > beforeScroll && s2 > s1 && s3 > s2 && wb.modValue() < 0.01f,
+                      "Mod Wheel latches on mouseUp, steps monotonically on scroll, and resets on double-click");
+
+                // Host MIDI CC 1 & PB sync bidirectionally to UI; CC 121 resets both to 0.0f
+                juce::MidiBuffer mHost;
+                mHost.addEvent(juce::MidiMessage::controllerEvent(1, 1, 96), 0);
+                mHost.addEvent(juce::MidiMessage::pitchWheel(1, 14000), 4);
+                pumpBlocksPeak(proc, 2, &mHost);
+                ed->refreshFromProcessorNow();
+                const bool hostSynced = wb.modValue() > 0.65f && wb.pitchValue() > 0.50f;
+                juce::MidiBuffer mReset;
+                mReset.addEvent(juce::MidiMessage::controllerEvent(1, 121, 0), 0);
+                pumpBlocksPeak(proc, 2, &mReset);
+                ed->refreshFromProcessorNow();
+                check(hostSynced && wb.modValue() < 0.01f && std::abs(wb.pitchValue()) < 0.01f,
+                      "Host MIDI CC 1 / Pitch Bend sync UI wheels and CC 121 resets both to 0.0f");
+
+                // Classic Bender mode toggle
+                ed->setClassicBenderMode(true);
+                const auto bCtr = wb.classicTorusRect().getCentre();
+                wb.mouseDown(makeEvent(wb, bCtr, juce::ModifierKeys::leftButtonModifier));
+                wb.mouseDrag(makeEvent(wb, { bCtr.x + 30.0f, bCtr.y - 35.0f }, juce::ModifierKeys::leftButtonModifier));
+                const bool classicActive = wb.pitchValue() > 0.2f && wb.modTriggerValue();
+                wb.mouseUp(makeEvent(wb, bCtr, juce::ModifierKeys::noModifiers));
+                check(classicActive && std::abs(wb.pitchValue()) < 1e-4f && !wb.modTriggerValue(),
+                      "Classic Roland Bender mode drives pitch bend + LFO push and spring-returns cleanly");
+                ed->setClassicBenderMode(false);
+                proc.allNotesOff();
+                pumpBlocksPeak(proc, 4);
+            }
+
+            // 61-Key Keybed: vertical velocity, off-keybed glissando release, QWERTY & Scale-Lock
+            {
+                auto& kb = ed->keyboardView();
+                const auto c4Rect = kb.keyBoundsForNote(60);
+                const int velTop = kb.velocityForPoint(60, { c4Rect.getCentreX(), c4Rect.getY() + 4.0f });
+                const int velBot = kb.velocityForPoint(60, { c4Rect.getCentreX(), c4Rect.getBottom() - 4.0f });
+                check(velTop >= 44 && velBot <= 127 && velBot > velTop + 40,
+                      "61-Key Keybed maps vertical Y position to velocity (44..127)");
+
+                kb.mouseDown(makeEvent(kb, c4Rect.getCentre(), juce::ModifierKeys::leftButtonModifier));
+                const bool heldOnDown = (kb.heldMouseNote() == 60);
+                kb.mouseDrag(makeEvent(kb, { -20.0f, -20.0f }, juce::ModifierKeys::leftButtonModifier));
+                check(heldOnDown && kb.heldMouseNote() < 0,
+                      "Off-keybed mouse drag glissando cleanly releases held note");
+
+                // QWERTY syncQwertyKeys seam: 'Q' -> MIDI 60 + audio > 0.01f; Cmd+C triggers zero notes;
+                // releasing 'Q' while Cmd is held still releases MIDI 60!
+                ed->syncQwertyKeys([](int c) { return c == 'Q'; }, juce::ModifierKeys::noModifiers, true);
+                const float qPeak = pumpBlocksPeak(proc, 8);
+                const bool qActive = proc.getUiSnapshot().activeNotes[60];
+                ed->syncQwertyKeys([](int c) { return c == 'C'; }, juce::ModifierKeys::commandModifier, true);
+                const bool qReleasedUnderCmd = !proc.getUiSnapshot().activeNotes[60] && !proc.getUiSnapshot().activeNotes[52];
+                check(qActive && qPeak > 0.01f && qReleasedUnderCmd,
+                      "QWERTY 'Q' sounds MIDI 60 (>0.01f), Cmd+C triggers zero notes, release under Cmd works");
+
+                // Mid-hold Scale-Lock change never strands a note!
+                auto scExt = proc.getExtendedSettings();
+                scExt.rt.scaleLockType = static_cast<int>(suite::ScaleLockType::Major);
+                scExt.rt.scaleLockRoot = 0; // C Major: C#4 (61) snaps to C4 (60)
+                proc.applyExtendedSettings(scExt);
+                juce::MidiBuffer mOn;
+                mOn.addEvent(juce::MidiMessage::noteOn(1, 61, juce::uint8(105)), 0);
+                pumpBlocksPeak(proc, 2, &mOn);
+                scExt.rt.scaleLockType = static_cast<int>(suite::ScaleLockType::Off);
+                proc.applyExtendedSettings(scExt);
+                juce::MidiBuffer mOff;
+                mOff.addEvent(juce::MidiMessage::noteOff(1, 61), 0);
+                pumpBlocksPeak(proc, 2, &mOff);
+                check(!proc.getUiSnapshot().activeNotes[60] && !proc.getUiSnapshot().activeNotes[61],
+                      "Mid-hold scale-lock change releases originally mapped note without stranding");
+
+                // Esc / Panic silences held notes cleanly
+                ed->syncQwertyKeys([](int c) { return c == 'Q'; }, juce::ModifierKeys::noModifiers, true);
+                pumpBlocksPeak(proc, 4);
+                ed->keyPressed(juce::KeyPress(juce::KeyPress::escapeKey));
+                pumpBlocksPeak(proc, 4);
+                check(!proc.getUiSnapshot().activeNotes[60], "Esc key cleanly releases all performance inputs & notes");
+
+                // MidiOutFramer<16384> streaming test (multi-block SysEx + interleaved 0xF8 clock + NoteOn)
+                suite::MidiOutFramer<16384> framer;
+                juce::MidiBuffer outMidi;
+                const uint8_t stream[] = { 0xF0, 0x41, 0x35, 0xF8, 0x00, 0x21, 0x20, 0x01, 0xF7, 0x90, 0x3C, 0x64 };
+                for (uint8_t b : stream) framer.pushByteToMidiBuffer(b, 4, outMidi);
+                int syxCnt = 0;
+                int rtCnt = 0;
+                int ntCnt = 0;
+                for (const auto meta : outMidi) {
+                    const auto m = meta.getMessage();
+                    if (m.isSysEx()) ++syxCnt;
+                    if (m.isMidiClock()) ++rtCnt;
+                    if (m.isNoteOn()) ++ntCnt;
+                }
+                check(syxCnt == 1 && rtCnt == 1 && ntCnt == 1,
+                      "MidiOutFramer<16384> emits complete SysEx + interleaved 0xF8 clock + NoteOn");
+
+                // Live PopupMenu open + editor teardown safety
+                juce::MessageManager::getInstance()->runDispatchLoopUntil(50);
+                auto* anyCtrl = ed->leftCheekControls().front();
+                anyCtrl->mouseDown(makeEvent(*anyCtrl, anyCtrl->getLocalBounds().toFloat().getCentre(),
+                                             juce::ModifierKeys::rightButtonModifier));
+                const int beforeTeardown = ed->openMenuCount();
+                ed.reset();
+                juce::MessageManager::getInstance()->runDispatchLoopUntil(100);
+                const bool stillOpen = juce::PopupMenu::dismissAllActiveMenus();
+                std::printf("    (PopupMenu beforeTeardown=%d stillOpen=%d)\n", beforeTeardown, stillOpen ? 1 : 0);
+                check(beforeTeardown >= 1 && !stillOpen,
+                      "Editor destructor cleanly dismisses any open PopupMenu (dismissAllActiveMenus == false)");
+            }
+        }
+        ed.reset();
     }
 
-    std::printf("=== OpenJX8P Suite Verify: %s (%d failures) ===\n",
+    tmpRoot.deleteRecursively();
+    std::printf("=== OpenAM-JX8P Verification: %s (%d failures) ===\n",
                 gFails == 0 ? "PASS" : "FAIL", gFails);
     return gFails == 0 ? 0 : 1;
 }
 
-int main(int argc, char** argv) {
-    juce::ScopedJuceInitialiser_GUI gui;
-
-    for (int i = 1; i < argc; ++i) {
-        if (std::strcmp(argv[i], "--verify-ui") == 0) {
-            return runVerifyUi();
-        }
-    }
-
-    juce::String outPath = (argc > 1) ? argv[1] : "docs/screenshots/preview.png";
-    float scale = (argc > 2) ? float(std::atof(argv[2])) : 1.0f;
-    bool showPg800 = (argc > 3) ? (std::atoi(argv[3]) != 0) : false;
-
-    std::printf("=== OpenJX8P Host Verification & Headless Snapshot Tool ===\n");
-    OpenJX8PProcessor proc;
-    proc.setPlayConfigDetails(0, 2, 48000.0, 256);
-    proc.prepareToPlay(48000.0, 256);
-
-    auto snap = proc.getUiSnapshot();
-    bool romMode = snap.romLoaded;
-
-    if (romMode) {
-        proc.setCurrentProgram(16);
-        snap = proc.getUiSnapshot();
-        juce::String vfdStr(snap.vfdChars, 16);
-        std::printf("  Active VFD: [%s]\n", vfdStr.toRawUTF8());
-
-        juce::AudioBuffer<float> buf(2, 256);
-        float peakL = 0.0f, peakR = 0.0f;
-        for (int b = 0; b < 150; ++b) {
-            juce::MidiBuffer midi;
-            if (b == 1) {
-                for (int n : { 48, 55, 59, 62, 64 })
-                    midi.addEvent(juce::MidiMessage::noteOn(1, n, juce::uint8(108)), 8);
-            }
-            buf.clear();
-            proc.processBlock(buf, midi);
-            peakL = juce::jmax(peakL, buf.getMagnitude(0, 256));
-            peakR = juce::jmax(peakR, buf.getMagnitude(1, 256));
-        }
-        std::printf("  Rendered stereo audio peak L=%.4f R=%.4f\n", peakL, peakR);
-        check(peakL > 0.05f && peakR > 0.05f && peakL <= 1.0f,
-              "Audio output rendered cleanly through JUCE processBlock");
-    } else {
-        std::printf("  No copyrighted ROM on disk — rendering offline demo preview.\n");
-    }
-
-    std::unique_ptr<OpenJX8PEditor> ed(static_cast<OpenJX8PEditor*>(proc.createEditor()));
-    if (showPg800) ed->setShowPg800(true);
-    if (!romMode) ed->faceplate().setInjectedSnapshot(makeDemoSnapshot());
-    ed->syncFromProcessor();
-
-    int imgW = int(std::lround(float(ed->getWidth()) * scale));
-    int imgH = int(std::lround(float(ed->getHeight()) * scale));
+bool saveEditorPng(OpenJX8PEditor& ed, float scale, const juce::String& outPath) {
+    const int imgW = int(std::lround(float(ed.getWidth()) * scale));
+    const int imgH = int(std::lround(float(ed.getHeight()) * scale));
     juce::Image img(juce::Image::ARGB, imgW, imgH, true);
     {
         juce::Graphics g(img);
         g.addTransform(juce::AffineTransform::scale(scale));
-        ed->paintEntireComponent(g, false);
+        ed.paintEntireComponent(g, false);
     }
-
     juce::File outFile(juce::File::isAbsolutePath(outPath)
                            ? juce::File(outPath)
                            : juce::File::getCurrentWorkingDirectory().getChildFile(outPath));
     outFile.getParentDirectory().createDirectory();
     outFile.deleteFile();
     juce::PNGImageFormat png;
-    bool saved = false;
-    if (auto os = outFile.createOutputStream()) {
-        saved = png.writeImageToStream(img, *os);
-    }
-    check(saved, "Saved editor screenshot PNG");
-    std::printf("  Screenshot written to: %s (%dx%d)\n", outFile.getFullPathName().toRawUTF8(), imgW, imgH);
+    auto os = outFile.createOutputStream();
+    if (!os) return false;
+    const bool ok = png.writeImageToStream(img, *os);
+    std::printf("  Saved PNG: %s (%dx%d)\n", outFile.getFullPathName().toRawUTF8(), imgW, imgH);
+    return ok;
+}
 
-    return gFails == 0 ? 0 : 1;
+} // namespace
+
+int main(int argc, char** argv) {
+    juce::ScopedJuceInitialiser_GUI gui;
+
+    bool runTests = false;
+    bool expanded = false;
+    bool classicBender = false;
+    bool demoMode = false;
+    float scale = 1.0f;
+    juce::String outPath = "docs/screenshots/preview.png";
+    bool explicitOut = false;
+
+    for (int i = 1; i < argc; ++i) {
+        const juce::String arg(argv[i]);
+        if (arg == "--test-ui" || arg == "--verify-ui") { runTests = true; continue; }
+        if (arg == "--demo") { demoMode = true; continue; }
+        if (arg == "--norom") { continue; }
+        if (arg == "--expanded" || arg == "--pg800") { expanded = true; continue; }
+        if (arg == "--classic-bender") { classicBender = true; continue; }
+        if (arg == "--scale" && i + 1 < argc) { scale = float(std::atof(argv[++i])); continue; }
+        if (arg == "--out" && i + 1 < argc) { outPath = argv[++i]; explicitOut = true; continue; }
+        if (!arg.startsWith("--") && !explicitOut) { outPath = arg; explicitOut = true; continue; }
+    }
+
+    if (runTests) {
+        const int testRc = runComprehensiveTests();
+        if (testRc != 0) return testRc;
+        if (!explicitOut && !demoMode) return 0;
+    }
+
+    OpenJX8PProcessor proc;
+    const auto tmpRoot = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                             .getChildFile("openam_jx8p_shot_" + juce::String(juce::Time::currentTimeMillis()));
+    proc.setTestStorageRoot(tmpRoot);
+    proc.setPlayConfigDetails(0, 2, 48000.0, 256);
+    proc.prepareToPlay(48000.0, 256);
+    proc.setDemoSnapshotState(true);
+
+    std::unique_ptr<OpenJX8PEditor> ed(static_cast<OpenJX8PEditor*>(proc.createEditor()));
+    ed->setSize(OpenJX8PEditor::kLogicalW, OpenJX8PEditor::kCollapsedH);
+    if (expanded) {
+        ed->setPg800Expanded(true);
+        ed->setSize(OpenJX8PEditor::kLogicalW, OpenJX8PEditor::kExpandedH);
+    }
+    if (classicBender) ed->setClassicBenderMode(true);
+    ed->refreshFromProcessorNow();
+
+    const bool ok = saveEditorPng(*ed, scale, outPath);
+    ed.reset();
+    tmpRoot.deleteRecursively();
+    return ok ? 0 : 1;
 }

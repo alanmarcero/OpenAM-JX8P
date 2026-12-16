@@ -3,218 +3,243 @@
 #include <algorithm>
 #include <cmath>
 
-KeyboardView::KeyboardView() {
-    localHeld_.fill(false);
-    midiHeld_.fill(false);
+namespace jx8p_ui {
+
+namespace {
+// Optical staggered black-key offsets per pitch class (OpenAM-SP SHIFT[12] standard).
+constexpr float kBlackShift[12] = {
+    0.0f, -0.07f, 0.0f, +0.07f, 0.0f, 0.0f, -0.09f, 0.0f, 0.0f, +0.09f, 0.0f, 0.0f
+};
+} // namespace
+
+KeyboardView::KeyboardView(const JX8PLook& look) : look_(look) {
+    setOpaque(true);
+    setTitle("61-Key Velocity Keybed (C2-C7)");
 }
 
-bool KeyboardView::isBlackKey(int note) {
-    int pc = note % 12;
+KeyboardView::~KeyboardView() {
+    releaseMouseNote();
+}
+
+bool KeyboardView::isBlackNote(int midiNote) noexcept {
+    const int pc = ((midiNote % 12) + 12) % 12;
     return pc == 1 || pc == 3 || pc == 6 || pc == 8 || pc == 10;
 }
 
-void KeyboardView::setExternalNoteHighlight(int midiNote, bool active) {
-    if (midiNote >= 0 && midiNote < 128 && localHeld_[size_t(midiNote)] != active) {
-        localHeld_[size_t(midiNote)] = active;
-        repaint();
+int KeyboardView::whiteIndexBefore(int midiNote) noexcept {
+    int count = 0;
+    for (int n = kFirstNote; n < midiNote; ++n) {
+        if (!isBlackNote(n)) ++count;
     }
+    return count;
 }
 
-void KeyboardView::syncMidiNotes(const std::array<bool, 128>& activeNotes) {
-    if (midiHeld_ != activeNotes) {
-        midiHeld_ = activeNotes;
-        repaint();
-    }
+void KeyboardView::setActiveNotes(const std::array<bool, 128>& notes) {
+    if (activeNotes_ == notes) return;
+    activeNotes_ = notes;
+    repaint();
 }
 
-void KeyboardView::paint(juce::Graphics& g) {
-    auto r = getLocalBounds().toFloat();
-
-    // Recessed matte black keybed housing
-    g.setColour(juce::Colour(0xff08090b));
-    g.fillRoundedRectangle(r, 4.0f);
-
-    // Iconic Roland crimson velvet felt strip along top keybed lip
-    auto felt = r.reduced(2.0f, 2.0f).removeFromTop(6.0f);
-    juce::ColourGradient feltGrad(juce::Colour(0xff8c1a28), felt.getTopLeft(),
-                                  juce::Colour(0xff4c0c14), felt.getBottomLeft(), false);
-    g.setGradientFill(feltGrad);
-    g.fillRect(felt);
-
-    auto inner = r.reduced(2.5f, 2.0f);
-    inner.removeFromTop(6.0f);
-
-    constexpr int kNumWhite = 36; // C2..C7
-    float wkW = inner.getWidth() / float(kNumWhite);
-    float wkH = inner.getHeight();
-    float bkW = wkW * 0.60f;
-    float bkH = wkH * 0.61f;
-
-    // Pass 1: 3D Ivory White Keys
-    int wIdx = 0;
-    for (int n = kLowNote; n <= kHighNote; ++n) {
-        if (isBlackKey(n)) continue;
-        auto kr = juce::Rectangle<float>(inner.getX() + float(wIdx) * wkW, inner.getY(), wkW - 0.9f, wkH);
-        bool down = localHeld_[size_t(n)] || midiHeld_[size_t(n)];
-
-        if (down) {
-            juce::ColourGradient dg(juce::Colour(0xff42d4ae), kr.getTopLeft(),
-                                    juce::Colour(0xffa9fae3), kr.getBottomLeft(), false);
-            g.setGradientFill(dg);
-        } else {
-            juce::ColourGradient wg(juce::Colour(0xffe7e4dc), kr.getTopLeft(),
-                                    juce::Colour(0xfff9f7f2), kr.getBottomLeft(), false);
-            wg.addColour(0.08, juce::Colour(0xfff4f2ec));
-            wg.addColour(0.92, juce::Colour(0xffe5e1d7));
-            g.setGradientFill(wg);
-        }
-        g.fillRoundedRectangle(kr, 2.2f);
-
-        // Bottom front key-lip thickness shading
-        auto lip = kr.withTop(kr.getBottom() - (down ? 3.0f : 6.0f));
-        g.setColour(down ? juce::Colour(0xff1e8068).withAlpha(0.55f)
-                         : juce::Colour(0xffb5afa3).withAlpha(0.65f));
-        g.fillRoundedRectangle(lip, 1.8f);
-
-        // Top cast shadow from crimson rail
-        juce::ColourGradient railShade(juce::Colours::black.withAlpha(0.32f), kr.getTopLeft(),
-                                       juce::Colours::transparentBlack, kr.getTopLeft().translated(0, 9.0f), false);
-        g.setGradientFill(railShade);
-        g.fillRect(kr.withHeight(9.0f));
-
-        g.setColour(juce::Colour(0xff23262b).withAlpha(0.60f));
-        g.drawRoundedRectangle(kr, 2.2f, 0.7f);
-
-        if (n % 12 == 0) {
-            g.setColour(down ? juce::Colour(0xff0b3a2e) : juce::Colour(0xff7d838e));
-            g.setFont(juce::FontOptions(8.5f, juce::Font::bold));
-            g.drawText("C" + juce::String((n / 12) - 1),
-                       kr.withTrimmedBottom(7.0f).removeFromBottom(12.0f), juce::Justification::centred);
-        }
-        ++wIdx;
-    }
-
-    // Pass 2: 3D Ebony Black Keys with realistic cast shadow onto white keys
-    wIdx = 0;
-    for (int n = kLowNote; n <= kHighNote; ++n) {
-        if (!isBlackKey(n)) {
-            ++wIdx;
-            continue;
-        }
-        // Subtle authentic black-key optical offset within C#-D# and F#-G#-A# groups
-        int pc = n % 12;
-        float optBias = 0.0f;
-        if (pc == 1 || pc == 6)  optBias = -0.06f * wkW;
-        if (pc == 3 || pc == 10) optBias =  0.06f * wkW;
-
-        float cx = inner.getX() + float(wIdx) * wkW + optBias;
-        auto kr = juce::Rectangle<float>(cx - bkW * 0.5f, inner.getY(), bkW, bkH);
-        bool down = localHeld_[size_t(n)] || midiHeld_[size_t(n)];
-
-        // Cast shadow onto adjacent white keys
-        g.setColour(juce::Colours::black.withAlpha(down ? 0.22f : 0.38f));
-        g.fillRoundedRectangle(kr.translated(2.2f, 3.0f), 2.2f);
-
-        // Main glossy ebony body
-        juce::ColourGradient bg(down ? juce::Colour(0xff26b892) : juce::Colour(0xff2c3038), kr.getTopLeft(),
-                                down ? juce::Colour(0xff105c49) : juce::Colour(0xff0e1014), kr.getBottomLeft(), false);
-        g.setGradientFill(bg);
-        g.fillRoundedRectangle(kr, 2.2f);
-
-        // Raised chamfered top facet
-        auto facet = kr.reduced(2.2f, 2.0f).withTrimmedBottom(down ? 5.0f : 9.0f);
-        juce::ColourGradient fg(down ? juce::Colour(0xff5effd4) : juce::Colour(0xff3e444f), facet.getTopLeft(),
-                                down ? juce::Colour(0xff249e7e) : juce::Colour(0xff1b1e24), facet.getBottomLeft(), false);
-        g.setGradientFill(fg);
-        g.fillRoundedRectangle(facet, 1.5f);
-
-        // Specular edge glint on front chamfer
-        g.setColour(juce::Colours::white.withAlpha(down ? 0.35f : 0.14f));
-        g.drawHorizontalLine(int(facet.getBottom()), facet.getX() + 1.0f, facet.getRight() - 1.0f);
-
-        g.setColour(juce::Colour(0xff050608));
-        g.drawRoundedRectangle(kr, 2.2f, 0.9f);
-    }
-
-    // Crisp outer chassis bezel
-    g.setColour(juce::Colour(0xff303640));
-    g.drawRoundedRectangle(r.reduced(0.5f), 4.0f, 1.0f);
+void KeyboardView::releaseMouseNote() {
+    if (mouseNote_ < 0) return;
+    const int oldNote = mouseNote_;
+    mouseNote_ = -1;
+    activeNotes_[size_t(oldNote)] = false;
+    if (onNoteEvent) onNoteEvent(oldNote, 0);
+    repaint();
 }
 
-int KeyboardView::hitTestNote(juce::Point<float> pt, int& outVelocity) const {
-    auto inner = getLocalBounds().toFloat().reduced(2.5f, 2.0f);
-    inner.removeFromTop(6.0f);
-    if (!inner.contains(pt)) return -1;
+juce::Rectangle<float> KeyboardView::keyBoundsForNote(int midiNote) const noexcept {
+    if (midiNote < kFirstNote || midiNote > kLastNote) return {};
+    const auto b = getLocalBounds().toFloat();
+    constexpr float kFeltH = 8.0f;
+    const float keyTop = b.getY() + kFeltH;
+    const float keyH = std::max(40.0f, b.getHeight() - kFeltH - 4.0f);
+    const float ww = b.getWidth() / float(kWhiteKeys);
 
-    constexpr int kNumWhite = 36;
-    float wkW = inner.getWidth() / float(kNumWhite);
-    float wkH = inner.getHeight();
-    float bkW = wkW * 0.60f;
-    float bkH = wkH * 0.61f;
-
-    // Check black keys first
-    int wIdx = 0;
-    for (int n = kLowNote; n <= kHighNote; ++n) {
-        if (!isBlackKey(n)) { ++wIdx; continue; }
-        int pc = n % 12;
-        float optBias = (pc == 1 || pc == 6) ? -0.06f * wkW : ((pc == 3 || pc == 10) ? 0.06f * wkW : 0.0f);
-        float cx = inner.getX() + float(wIdx) * wkW + optBias;
-        auto kr = juce::Rectangle<float>(cx - bkW * 0.5f, inner.getY(), bkW, bkH);
-        if (kr.contains(pt)) {
-            float frac = std::clamp((pt.y - kr.getY()) / kr.getHeight(), 0.0f, 1.0f);
-            outVelocity = std::clamp(int(std::lround(48.0f + frac * 79.0f)), 1, 127);
-            return n;
-        }
+    if (!isBlackNote(midiNote)) {
+        const int wi = whiteIndexBefore(midiNote);
+        return { b.getX() + float(wi) * ww, keyTop, ww, keyH };
     }
 
-    // Check white keys
-    wIdx = 0;
-    for (int n = kLowNote; n <= kHighNote; ++n) {
-        if (isBlackKey(n)) continue;
-        auto kr = juce::Rectangle<float>(inner.getX() + float(wIdx) * wkW, inner.getY(), wkW, wkH);
-        if (kr.contains(pt)) {
-            float frac = std::clamp((pt.y - kr.getY()) / kr.getHeight(), 0.0f, 1.0f);
-            outVelocity = std::clamp(int(std::lround(40.0f + frac * 87.0f)), 1, 127);
-            return n;
-        }
-        ++wIdx;
+    const int wi = whiteIndexBefore(midiNote);
+    const float bw = ww * 0.62f;
+    const float bh = keyH * 0.625f;
+    const int pc = midiNote % 12;
+    const float bx = b.getX() + float(wi) * ww - bw * 0.5f + kBlackShift[pc] * ww;
+    return { bx, keyTop, bw, bh };
+}
+
+int KeyboardView::hitTestNote(juce::Point<float> p) const noexcept {
+    const auto b = getLocalBounds().toFloat();
+    if (!b.contains(p)) return -1;
+
+    // Check elevated black keys first so overlapping boundary hits always resolve accurately.
+    for (int n = kFirstNote; n <= kLastNote; ++n) {
+        if (!isBlackNote(n)) continue;
+        if (keyBoundsForNote(n).contains(p)) return n;
+    }
+    for (int n = kFirstNote; n <= kLastNote; ++n) {
+        if (isBlackNote(n)) continue;
+        if (keyBoundsForNote(n).contains(p)) return n;
     }
     return -1;
 }
 
-void KeyboardView::mouseDown(const juce::MouseEvent& e) {
-    int vel = 100;
-    int note = hitTestNote(e.position, vel);
-    if (note >= 0) {
-        mouseNote_ = note;
-        localHeld_[size_t(note)] = true;
-        if (onKeyEvent) onKeyEvent(note, vel);
-        repaint();
+int KeyboardView::velocityForPoint(int midiNote, juce::Point<float> p) const noexcept {
+    const auto kr = keyBoundsForNote(midiNote);
+    if (kr.getHeight() <= 1.0f) return 100;
+    const float frac = std::clamp((p.y - kr.getY()) / kr.getHeight(), 0.0f, 1.0f);
+    return std::clamp(int(std::lround(44.0f + frac * 83.0f)), 44, 127);
+}
+
+void KeyboardView::paint(juce::Graphics& g) {
+    const auto b = getLocalBounds().toFloat();
+    g.fillAll(juce::Colour(0xff0b0c0e));
+
+    // Authentic 1985 Roland JX-8P DARK BLACK dust felt under pewter overhang (NO crimson felt!).
+    constexpr float kFeltH = 8.0f;
+    g.setColour(Palette::kBlackFelt);
+    g.fillRect(b.getX(), b.getY(), b.getWidth(), kFeltH);
+    juce::ColourGradient feltShade(juce::Colour(0x9a000000), b.getX(), b.getY(),
+                                   juce::Colour(0x00000000), b.getX(), b.getY() + kFeltH, false);
+    g.setGradientFill(feltShade);
+    g.fillRect(b.getX(), b.getY(), b.getWidth(), kFeltH);
+
+    // 1) Sculpted warm ivory white keys
+    for (int n = kFirstNote; n <= kLastNote; ++n) {
+        if (isBlackNote(n)) continue;
+        const auto kr = keyBoundsForNote(n);
+        const bool down = activeNotes_[size_t(n)] || (n == mouseNote_);
+        const auto body = kr.reduced(0.65f, 0.0f).withTrimmedBottom(down ? 1.0f : 3.0f);
+
+        juce::ColourGradient ivory(
+            down ? juce::Colour(0xffddd8ce) : juce::Colour(0xfff5f3ec),
+            body.getX(), body.getY(),
+            down ? juce::Colour(0xffccc6ba) : juce::Colour(0xffe7e3d9),
+            body.getX(), body.getBottom(), false);
+        ivory.addColour(0.10, down ? juce::Colour(0xffd6d1c7) : juce::Colour(0xfffaf8f2));
+        g.setGradientFill(ivory);
+        g.fillRoundedRectangle(body, 2.0f);
+
+        // Top cast shadow under dark black dust felt overhang
+        juce::ColourGradient topSh(juce::Colour(down ? 0x62000000 : 0x42000000), body.getX(), body.getY(),
+                                   juce::Colour(0x00000000), body.getX(), body.getY() + 14.0f, false);
+        g.setGradientFill(topSh);
+        g.fillRect(body.getX(), body.getY(), body.getWidth(), 14.0f);
+
+        // Front lip thickness
+        g.setColour(down ? juce::Colour(0xff8e897f) : juce::Colour(0xffb5b0a5));
+        g.fillRect(body.getX() + 0.5f, body.getBottom() - 3.0f, body.getWidth() - 1.0f, 3.0f);
+
+        // Subtle emerald/amber active-key indicator lip (never solid neon fill!).
+        if (down) {
+            g.setColour(Palette::kVfdEmerald.withAlpha(0.88f));
+            g.fillRoundedRectangle(body.getX() + 3.0f, body.getBottom() - 8.5f, body.getWidth() - 6.0f, 3.6f, 1.5f);
+        }
+
+        // Subtle octave C markers
+        if (n % 12 == 0) {
+            g.setColour(juce::Colour(0x55403d38));
+            g.setFont(look_.monoMedium(8.5f));
+            const int oct = (n / 12) - 1;
+            g.drawText("C" + juce::String(oct), body.getX(), body.getBottom() - 21.0f,
+                       body.getWidth(), 11.0f, juce::Justification::centred, false);
+        }
+
+        // Inter-key divider shadow
+        g.setColour(juce::Colour(0xff2a2926));
+        g.drawRect(body, 0.7f);
+    }
+
+    // 2) Glossy beveled ebony black keys with 11 o'clock cast shadows onto adjacent white keys
+    for (int n = kFirstNote; n <= kLastNote; ++n) {
+        if (!isBlackNote(n)) continue;
+        const auto kr = keyBoundsForNote(n);
+        const bool down = activeNotes_[size_t(n)] || (n == mouseNote_);
+
+        // Grounded 11 o'clock shadow falling down-right onto the white keys
+        g.setColour(juce::Colour(down ? 0x38000000 : 0x58000000));
+        g.fillRoundedRectangle(kr.translated(2.4f, 3.4f), 2.2f);
+
+        // Side skirt
+        g.setColour(juce::Colour(0xff0c0e11));
+        g.fillRoundedRectangle(kr, 2.2f);
+
+        // Raised glossy ebony keytop
+        const auto topFace = kr.reduced(2.0f, 1.5f).withTrimmedBottom(down ? 4.5f : 9.0f);
+        juce::ColourGradient ebony(
+            down ? juce::Colour(0xff23262c) : juce::Colour(0xff383c44),
+            topFace.getX(), topFace.getY(),
+            down ? juce::Colour(0xff14161a) : juce::Colour(0xff1a1c21),
+            topFace.getRight(), topFace.getBottom(), false);
+        g.setGradientFill(ebony);
+        g.fillRoundedRectangle(topFace, 1.6f);
+
+        // Crisp 11 o'clock left-top specular highlight on glossy ebony
+        g.setColour(juce::Colour(down ? 0x16ffffff : 0x36ffffff));
+        g.fillRect(topFace.getX() + 1.0f, topFace.getY() + 1.0f, topFace.getWidth() * 0.42f, 1.2f);
+        g.fillRect(topFace.getX() + 0.8f, topFace.getY() + 1.0f, 1.0f, topFace.getHeight() * 0.78f);
+
+        // Sloped front nose of black key
+        const auto nose = juce::Rectangle<float>(topFace.getX(), topFace.getBottom(),
+                                                 topFace.getWidth(), kr.getBottom() - topFace.getBottom() - 1.5f);
+        juce::ColourGradient noseGrad(juce::Colour(0xff181a1f), nose.getX(), nose.getY(),
+                                      juce::Colour(0xff2f333a), nose.getX(), nose.getBottom(), false);
+        g.setGradientFill(noseGrad);
+        g.fillRoundedRectangle(nose, 1.2f);
+
+        if (down) {
+            g.setColour(Palette::kVfdEmerald.withAlpha(0.92f));
+            g.fillRoundedRectangle(topFace.getX() + 2.0f, topFace.getBottom() - 5.0f,
+                                   topFace.getWidth() - 4.0f, 3.0f, 1.2f);
+        }
     }
 }
 
+void KeyboardView::mouseDown(const juce::MouseEvent& e) {
+    if (isMenuTrigger(e)) return;
+    const int n = hitTestNote(e.position);
+    if (n < 0) return;
+    pressStartY_ = e.position.y;
+    const int vel = velocityForPoint(n, e.position);
+    mouseNote_ = n;
+    activeNotes_[size_t(n)] = true;
+    if (onNoteEvent) onNoteEvent(n, vel);
+    repaint();
+}
+
 void KeyboardView::mouseDrag(const juce::MouseEvent& e) {
-    int vel = 100;
-    int note = hitTestNote(e.position, vel);
-    if (note != mouseNote_) {
+    if (isMenuTrigger(e)) return;
+    const int n = hitTestNote(e.position);
+    if (n < 0) {
+        // Off-keybed glissando release so dragging outside never strands a note.
+        releaseMouseNote();
+        return;
+    }
+    if (n != mouseNote_) {
         if (mouseNote_ >= 0) {
-            localHeld_[size_t(mouseNote_)] = false;
-            if (onKeyEvent) onKeyEvent(mouseNote_, 0);
+            const int prev = mouseNote_;
+            activeNotes_[size_t(prev)] = false;
+            if (onNoteEvent) onNoteEvent(prev, 0);
         }
-        mouseNote_ = note;
-        if (mouseNote_ >= 0) {
-            localHeld_[size_t(mouseNote_)] = true;
-            if (onKeyEvent) onKeyEvent(mouseNote_, vel);
-        }
+        mouseNote_ = n;
+        pressStartY_ = e.position.y;
+        const int vel = velocityForPoint(n, e.position);
+        activeNotes_[size_t(n)] = true;
+        if (onNoteEvent) onNoteEvent(n, vel);
         repaint();
+        return;
+    }
+    // Optional vertical drag aftertouch expression while holding the same key.
+    if (onAftertouchDrag && std::abs(e.position.y - pressStartY_) > 8.0f) {
+        const float delta = std::clamp((e.position.y - pressStartY_) / 70.0f, 0.0f, 1.0f);
+        onAftertouchDrag(delta);
     }
 }
 
 void KeyboardView::mouseUp(const juce::MouseEvent&) {
-    if (mouseNote_ >= 0) {
-        localHeld_[size_t(mouseNote_)] = false;
-        if (onKeyEvent) onKeyEvent(mouseNote_, 0);
-        mouseNote_ = -1;
-        repaint();
-    }
+    releaseMouseNote();
 }
+
+} // namespace jx8p_ui

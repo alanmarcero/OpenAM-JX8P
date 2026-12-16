@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #pragma once
+#include "hw/ByteRing.h"
 #include "hw/FipVfd.h"
 #include "hw/HD6303R.h"
 #include "hw/Intel8031.h"
@@ -7,7 +8,6 @@
 #include <array>
 #include <cstdint>
 #include <cstring>
-#include <deque>
 #include <string>
 #include <vector>
 
@@ -98,6 +98,8 @@ public:
     void setWorkRamParam(int paramIndex, uint8_t val7) noexcept {
         if (paramIndex >= 0 && paramIndex < 48) workRam_[0x070B + paramIndex] = val7 & 0x7Fu;
     }
+    int getBasicMidiChannel() const noexcept { return (workRam_[0x0773] >> 3) & 0x0F; }
+    void pushTone59ToHardware(const std::array<uint8_t, 59>& tone);
     std::array<uint8_t, 59> captureEditTone59() const noexcept {
         std::array<uint8_t, 59> t{};
         std::memcpy(t.data(), workRam_.data() + 0x0700, 59);
@@ -227,7 +229,7 @@ private:
     bool    adcReading_ = false;
 
     // Roland PG-800 bit-banged serial queue (P1.7=CLK, P2.0=DATA, P2.1=/REQ)
-    std::deque<uint8_t> pg800Queue_;
+    FixedByteRing<1024> pg800Queue_;
     bool    pg800Active_ = false;
     uint8_t pg800Shift_  = 0;
     int     pg800BitsLeft_ = 0;
@@ -235,7 +237,7 @@ private:
     bool    pg800DataBit_ = true;
 
     // Zero-allocation MIDI OUT ring buffer (from CPU B UART TX)
-    static constexpr size_t kMidiOutCap = 8192;
+    static constexpr size_t kMidiOutCap = 16384;
     std::array<uint8_t, kMidiOutCap> midiOutRing_{};
     size_t midiOutHead_ = 0;
     size_t midiOutTail_ = 0;

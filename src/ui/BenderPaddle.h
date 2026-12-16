@@ -1,49 +1,76 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #pragma once
-#include <juce_audio_utils/juce_audio_utils.h>
+#include "ui/JX8PLook.h"
+#include <juce_gui_basics/juce_gui_basics.h>
 #include <functional>
 
-/**
- * Authentic Roland JX-8P spring-loaded Pitch Bender / Push-Forward LFO Modulation Paddle.
- * Drag left/right for pitch bend (-1..+1); drag up to push forward for LFO vibrato modulation.
- */
-class BenderPaddle : public juce::Component {
+namespace jx8p_ui {
+
+// Lower-left performance bay beside C2 supporting BOTH:
+//  - Default: JX-8P-inspired twin vertical PITCH (spring-return vermilion bar)
+//    & MOD (latching continuous CC 1 emerald/cerulean bar) wheels.
+//  - Extended Settings toggle: Classic 1985 Roland circular pewter PITCH BENDER / LFO torus.
+class PerformanceWheelBay : public juce::Component {
 public:
-    std::function<void(float bendMinus1To1)> onBendChanged;
-    std::function<void(bool modActive)>      onModChanged;
+    explicit PerformanceWheelBay(const JX8PLook& look);
+    ~PerformanceWheelBay() override;
 
-    BenderPaddle();
+    std::function<void(float bipolar)> onPitchChanged;
+    std::function<void(float norm01)>  onModWheelChanged;
+    std::function<void(bool pushed)>   onModTriggerChanged;
 
-    void setVisualState(float bend, bool modActive);
+    void setClassicBenderMode(bool classic);
+    bool isClassicBenderMode() const noexcept { return classicBender_; }
+    void setScrollWheelEnabled(bool enabled) noexcept { scrollEnabled_ = enabled; }
+
+    void setFromHost(float pitchBipolar, float modNorm01, bool modPushed);
+    void releasePitchSpring();
+
+    float pitchValue() const noexcept { return pitchVal_; }
+    float modValue() const noexcept { return modVal_; }
+    bool  modTriggerValue() const noexcept { return modPushed_; }
+
+    juce::Rectangle<float> pitchWheelRect() const noexcept;
+    juce::Rectangle<float> modWheelRect() const noexcept;
+    juce::Rectangle<float> classicTorusRect() const noexcept;
 
     void paint(juce::Graphics& g) override;
     void mouseDown(const juce::MouseEvent& e) override;
     void mouseDrag(const juce::MouseEvent& e) override;
     void mouseUp(const juce::MouseEvent& e) override;
+    void mouseDoubleClick(const juce::MouseEvent& e) override;
+    void mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override;
+    void mouseMove(const juce::MouseEvent& e) override;
+    void mouseExit(const juce::MouseEvent& e) override;
+    void focusLost(FocusChangeType cause) override;
+    bool keyPressed(const juce::KeyPress& key) override;
 
 private:
-    void updateFromMouse(juce::Point<float> pt);
+    enum class DragTarget : uint8_t { None = 0, PitchWheel, ModWheel, ClassicBender };
 
-    float bend_ = 0.0f;
-    bool  mod_  = false;
-    bool  dragging_ = false;
+    void paintWheel(juce::Graphics& g, juce::Rectangle<float> r, float pos01,
+                    bool isPitch, bool hovered, bool dragging) const;
+    void paintClassicBender(juce::Graphics& g, juce::Rectangle<float> r) const;
+    void setPitchInternal(float bipolar);
+    void setModInternal(float norm01);
+    void setModTriggerInternal(bool pushed);
+
+    const JX8PLook& look_;
+    bool classicBender_ = false;
+    bool scrollEnabled_ = true;
+
+    float pitchVal_ = 0.0f;
+    float modVal_ = 0.0f;
+    bool  modPushed_ = false;
+    float classicModY_ = 0.0f;
+
+    DragTarget dragTarget_ = DragTarget::None;
+    float dragLastX_ = 0.0f;
+    float dragLastY_ = 0.0f;
+    float dragAccumVal_ = 0.0f;
+    int hoverZone_ = 0; // 0=none, 1=pitch, 2=mod, 3=classic
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(PerformanceWheelBay)
 };
 
-/**
- * Authentic 4-step physical Roland Bend Range slide switch (2 / 3 / 4 / 7 semitones).
- */
-class BendRangeSwitch : public juce::Component {
-public:
-    std::function<void(int idx0to3)> onIndexChanged;
-
-    void setIndex(int idx);
-    int  getIndex() const { return index_; }
-
-    void paint(juce::Graphics& g) override;
-    void mouseDown(const juce::MouseEvent& e) override;
-    void mouseDrag(const juce::MouseEvent& e) override;
-
-private:
-    void pickAtX(float x);
-    int index_ = 0;
-};
+} // namespace jx8p_ui

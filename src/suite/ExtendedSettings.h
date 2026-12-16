@@ -360,23 +360,22 @@ public:
             const std::string tok = trimmed.substr(0, tokEnd);
             if (tok.find('.') != std::string::npos) {
                 cents.push_back(std::atof(tok.c_str()));
-            } else {
-                const auto slash = tok.find('/');
-                if (slash != std::string::npos) {
-                    const double num = std::atof(tok.substr(0, slash).c_str());
-                    const double den = std::atof(tok.substr(slash + 1).c_str());
-                    if (num <= 0.0 || den <= 0.0)
-                        return false;
-                    cents.push_back(1200.0 * std::log2(num / den));
-                } else {
-                    const double val = std::atof(tok.c_str());
-                    if (val <= 0.0)
-                        return false;
-                    cents.push_back(1200.0 * std::log2(val));
-                }
+                if (static_cast<int>(cents.size()) >= expectedCount) break;
+                continue;
             }
-            if (static_cast<int>(cents.size()) >= expectedCount)
-                break;
+            const auto slash = tok.find('/');
+            if (slash != std::string::npos) {
+                const double num = std::atof(tok.substr(0, slash).c_str());
+                const double den = std::atof(tok.substr(slash + 1).c_str());
+                if (num <= 0.0 || den <= 0.0) return false;
+                cents.push_back(1200.0 * std::log2(num / den));
+                if (static_cast<int>(cents.size()) >= expectedCount) break;
+                continue;
+            }
+            const double val = std::atof(tok.c_str());
+            if (val <= 0.0) return false;
+            cents.push_back(1200.0 * std::log2(val));
+            if (static_cast<int>(cents.size()) >= expectedCount) break;
         }
 
         if (expectedCount <= 0 || static_cast<int>(cents.size()) < expectedCount)
@@ -407,10 +406,8 @@ public:
                     refHz = parsedHz;
                 formalOctave = std::max(1, std::atoi(klines[6].c_str()));
                 for (size_t i = 7; i < klines.size() && static_cast<int>(kbmMap.size()) < kbmSize; ++i) {
-                    if (klines[i][0] == 'x' || klines[i][0] == 'X')
-                        kbmMap.push_back(-1);
-                    else
-                        kbmMap.push_back(std::atoi(klines[i].c_str()));
+                    const bool unmapped = (klines[i][0] == 'x' || klines[i][0] == 'X');
+                    kbmMap.push_back(unmapped ? -1 : std::atoi(klines[i].c_str()));
                 }
             }
         }
@@ -589,6 +586,7 @@ struct RtSettings
     bool multicoreEnabled = true;
 
     bool ignoreProgramChange = false;
+    bool midiClockForward = false; // Manual p. 28: JX-8P does not receive MIDI clock by default
     int midiChannelFilter = 0; // 0=Omni, 1..16
     float velocityCurve = 0.0f;
     float aftertouchCurve = 0.0f;
@@ -632,8 +630,9 @@ struct ExtendedSettings
     UiTheme theme = UiTheme::Original;
     bool scrollWheelEnabled = true;
     bool tooltipsEnabled = true;
-    bool hoverBarEnabled = true;
+    bool hoverBarEnabled = false;
     bool keyboardVisible = true;
+    bool useClassicBender = false; // false = JX-8P Pitch/Mod wheels, true = circular Roland bender torus
     juce::String userLibraryDir;
     juce::String sclFilePath;
     juce::String kbmFilePath;
@@ -667,6 +666,7 @@ struct ExtendedSettings
 
         // MIDI & MPE
         xml->setAttribute("ignoreProgramChange", rt.ignoreProgramChange);
+        xml->setAttribute("midiClockForward", rt.midiClockForward);
         xml->setAttribute("midiChannelFilter", rt.midiChannelFilter);
         xml->setAttribute("velocityCurve", static_cast<double>(rt.velocityCurve));
         xml->setAttribute("aftertouchCurve", static_cast<double>(rt.aftertouchCurve));
@@ -700,6 +700,7 @@ struct ExtendedSettings
         xml->setAttribute("tooltipsEnabled", tooltipsEnabled);
         xml->setAttribute("hoverBarEnabled", hoverBarEnabled);
         xml->setAttribute("keyboardVisible", keyboardVisible);
+        xml->setAttribute("useClassicBender", useClassicBender);
         xml->setAttribute("userLibraryDir", userLibraryDir);
 
         // Macros
@@ -747,6 +748,7 @@ struct ExtendedSettings
         rt.lockMasterSection = xml->getBoolAttribute("lockMasterSection", rt.lockMasterSection);
 
         rt.ignoreProgramChange = xml->getBoolAttribute("ignoreProgramChange", rt.ignoreProgramChange);
+        rt.midiClockForward = xml->getBoolAttribute("midiClockForward", rt.midiClockForward);
         rt.midiChannelFilter = std::clamp(xml->getIntAttribute("midiChannelFilter", rt.midiChannelFilter), 0, 16);
         rt.velocityCurve = static_cast<float>(std::clamp(xml->getDoubleAttribute("velocityCurve", rt.velocityCurve), -1.0, 1.0));
         rt.aftertouchCurve = static_cast<float>(std::clamp(xml->getDoubleAttribute("aftertouchCurve", rt.aftertouchCurve), -1.0, 1.0));
@@ -778,6 +780,7 @@ struct ExtendedSettings
         tooltipsEnabled = xml->getBoolAttribute("tooltipsEnabled", tooltipsEnabled);
         hoverBarEnabled = xml->getBoolAttribute("hoverBarEnabled", hoverBarEnabled);
         keyboardVisible = xml->getBoolAttribute("keyboardVisible", keyboardVisible);
+        useClassicBender = xml->getBoolAttribute("useClassicBender", useClassicBender);
         userLibraryDir = xml->getStringAttribute("userLibraryDir", userLibraryDir);
 
         if (auto *macrosXml = xml->getChildByName("Macros")) {

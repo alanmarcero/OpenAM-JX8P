@@ -16,8 +16,7 @@
 
 // MIDI changes the runtime value. The host parameter retains its value and automation.
 // Supports per-CC Min/Max/Invert/Curve, Wiggle-to-Learn interactive MIDI learn,
-// global CC controller profiles, checked "Lock Param" (no padlock icons), Value submenu,
-// Reset to Default, direct numeric keyboard entry, and Copy/Paste Value.
+// global CC controller profiles, and the unified 3-item menu (Lock Param, CC Assignment, Value).
 class MidiCcMapping
 {
 public:
@@ -356,10 +355,11 @@ public:
     bool applyMenuItem(juce::StringRef id, int selection, int firstId = 10000)
     {
         if (selection == firstId - 1) {
-            if (isLearning(id))
+            if (isLearning(id)) {
                 cancelLearn();
-            else
-                startLearn(id);
+                return true;
+            }
+            startLearn(id);
             return true;
         }
         if (selection < firstId || selection > firstId + 128)
@@ -523,9 +523,8 @@ public:
             true);
     }
 
-    void showMenu(juce::String id, juce::Component &anchor)
+    void buildContextMenu(juce::PopupMenu &menu, juce::StringRef id, std::vector<float> &vals) const
     {
-        juce::PopupMenu menu;
         addLockMenuItem(menu, id, 1);
 
         juce::PopupMenu ccSub;
@@ -533,41 +532,65 @@ public:
         menu.addSubMenu("CC Assignment", ccSub);
 
         juce::PopupMenu valSub;
-        std::vector<float> vals;
         addValueMenuItems(valSub, id, vals, 20000);
         menu.addSubMenu("Value", valSub);
+    }
 
-        menu.addSeparator();
-        menu.addItem(2, "Reset to Default");
-        menu.addItem(3, "Enter Value...");
-        menu.addItem(4, "Copy Value");
-        menu.addItem(5, "Paste Value", hasCopiedNorm_);
+    void showMenu(juce::String id,
+                  juce::Component &anchor,
+                  juce::LookAndFeel *laf = nullptr,
+                  juce::Rectangle<int> screenTarget = {},
+                  std::function<void(bool)> onMenuOpen = {},
+                  std::function<void(const juce::String &)> onValueApplied = {})
+    {
+        juce::PopupMenu menu;
+        if (laf != nullptr)
+            menu.setLookAndFeel(laf);
 
-        menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&anchor),
+        std::vector<float> vals;
+        buildContextMenu(menu, id, vals);
+
+        auto opts = juce::PopupMenu::Options().withDeletionCheck(anchor);
+        opts = screenTarget.isEmpty() ? opts.withTargetComponent(&anchor)
+                                      : opts.withTargetScreenArea(screenTarget);
+        if (onMenuOpen)
+            onMenuOpen(true);
+
+        menu.showMenuAsync(opts,
             [this, parameterId = std::move(id), values = std::move(vals),
-             safe = juce::Component::SafePointer<juce::Component>(&anchor)](int selection) {
+             safe = juce::Component::SafePointer<juce::Component>(&anchor),
+             onOpen = std::move(onMenuOpen),
+             onApplied = std::move(onValueApplied)](int selection) {
+                if (onOpen)
+                    onOpen(false);
                 if (safe == nullptr || selection == 0)
                     return;
                 if (applyLockMenuItem(parameterId, selection, 1))
                     return;
-                if (selection == 2) { resetParamToDefault(parameterId); return; }
-                if (selection == 3) { promptDirectValueEntry(parameterId, *safe); return; }
-                if (selection == 4) { copyParamValue(parameterId); return; }
-                if (selection == 5) { pasteParamValue(parameterId); return; }
-                if (!applyMenuItem(parameterId, selection, 10000))
-                    applyValueMenuItem(parameterId, selection, values, 20000);
+                if (applyMenuItem(parameterId, selection, 10000))
+                    return;
+                if (applyValueMenuItem(parameterId, selection, values, 20000) && onApplied)
+                    onApplied(parameterId);
             });
     }
 
-    void showMenu(std::vector<juce::String> ids, juce::Component &anchor)
+    void showMenu(std::vector<juce::String> ids,
+                  juce::Component &anchor,
+                  juce::LookAndFeel *laf = nullptr,
+                  juce::Rectangle<int> screenTarget = {},
+                  std::function<void(bool)> onMenuOpen = {},
+                  std::function<void(const juce::String &)> onValueApplied = {})
     {
         if (ids.empty())
             return;
         if (ids.size() == 1) {
-            showMenu(std::move(ids.front()), anchor);
+            showMenu(std::move(ids.front()), anchor, laf, screenTarget,
+                     std::move(onMenuOpen), std::move(onValueApplied));
             return;
         }
         juce::PopupMenu menu;
+        if (laf != nullptr)
+            menu.setLookAndFeel(laf);
         juce::PopupMenu lockSub;
         juce::PopupMenu ccSub;
         juce::PopupMenu valSub;
@@ -588,15 +611,29 @@ public:
         menu.addSubMenu("Lock Param", lockSub);
         menu.addSubMenu("CC Assignment", ccSub);
         menu.addSubMenu("Value", valSub);
-        menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&anchor),
+
+        auto opts = juce::PopupMenu::Options().withDeletionCheck(anchor);
+        opts = screenTarget.isEmpty() ? opts.withTargetComponent(&anchor)
+                                      : opts.withTargetScreenArea(screenTarget);
+        if (onMenuOpen)
+            onMenuOpen(true);
+
+        menu.showMenuAsync(opts,
             [this, paramIds = std::move(ids), values = std::move(valueItems),
-             safe = juce::Component::SafePointer<juce::Component>(&anchor)](int selection) {
+             safe = juce::Component::SafePointer<juce::Component>(&anchor),
+             onOpen = std::move(onMenuOpen),
+             onApplied = std::move(onValueApplied)](int selection) {
+                if (onOpen)
+                    onOpen(false);
                 if (safe == nullptr || selection <= 0)
                     return;
                 if (selection >= 20000) {
                     const auto idx = static_cast<size_t>((selection - 20000) / 100);
-                    if (idx < paramIds.size())
-                        applyValueMenuItem(paramIds[idx], selection, values[idx], 20000 + static_cast<int>(idx) * 100);
+                    if (idx < paramIds.size()
+                        && applyValueMenuItem(paramIds[idx], selection, values[idx], 20000 + static_cast<int>(idx) * 100)
+                        && onApplied) {
+                        onApplied(paramIds[idx]);
+                    }
                     return;
                 }
                 if (selection >= 10000) {

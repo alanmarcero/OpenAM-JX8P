@@ -1,0 +1,707 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+#include "hw/JX8PStandaloneEngine.h"
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+
+namespace jx8p {
+
+namespace {
+
+static constexpr double kTwoPi = 6.28318530717958647692;
+
+uint8_t rangeStepToPortANibble(int step0to3) noexcept {
+    static constexpr uint8_t kNib[4] = { 0x00u, 0x08u, 0x0Cu, 0x0Eu }; // 16', 8', 4', 2'
+    return kNib[std::clamp(step0to3, 0, 3)];
+}
+
+double rangeStepToDcoClock(int step0to3) noexcept {
+    static constexpr double kDiv[4] = { 8.0, 4.0, 2.0, 1.0 };
+    return JX8PAnalog::kDcoMasterClockHz / kDiv[std::clamp(step0to3, 0, 3)];
+}
+
+uint8_t waveStepToPortCBits(int step0to3) noexcept {
+    // Verified Manual p. 30 erratum: 0=Noise, 1=Square, 2=Pulse, 3=Saw
+    if (step0to3 == 0) return 0u;
+    if (step0to3 == 1) return 6u;
+    return 5u; // Saw or Pulse selected via DCO saw charging DAC != 0x800 vs == 0x800
+}
+
+uint8_t xmodStepToPortBBits(int step0to3) noexcept {
+    static constexpr uint8_t kBits[4] = { 0x02u, 0x03u, 0x01u, 0x00u }; // OFF, SNC1, SNC2, XMOD
+    return kBits[std::clamp(step0to3, 0, 3)];
+}
+
+uint8_t chorusStepToPortBBits(int step0to2) noexcept {
+    static constexpr uint8_t kBits[3] = { 0x40u, 0x00u, 0x80u }; // OFF, I, II
+    return kBits[std::clamp(step0to2, 0, 2)];
+}
+
+} // namespace
+
+JX8PStandaloneEngine::JX8PStandaloneEngine() {
+    tone_ = JX8PSysex::makeInitTone();
+    reset();
+}
+
+void JX8PStandaloneEngine::reset() {
+    analog_.reset();
+    analog_.setSampleRate(sampleRate_);
+    for (auto& v : voices_) v = Voice{};
+    monoStackSize_ = 0;
+    voiceAgeCounter_ = 0;
+    nextPolyRobin_ = 0;
+    lfoPhase_ = 0.0;
+    lfoRandVal_ = 0.0f;
+    pitchBend_ = 0.0f;
+    modWheel_ = 0.0f;
+    modPush_ = false;
+    channelPressure_ = 0.0f;
+    holdPedal_ = false;
+    editDisplayHoldSec_ = 0.0;
+    ledBlinkPhaseSec_ = 0.0;
+    pushStaticToneRegisters();
+}
+
+void JX8PStandaloneEngine::setSampleRate(double sr) {
+    if (sr <= 8000.0 || sr > 384000.0) return;
+    sampleRate_ = sr;
+    analog_.setSampleRate(sr);
+}
+
+void JX8PStandaloneEngine::loadTone59(const Tone59& tone, uint8_t bank0to3, uint8_t slot0to31) {
+    tone_ = tone;
+    JX8PSysex::sanitizeTone59(tone_);
+    activeBank_ = bank0to3 & 0x03u;
+    activeToneNum_ = slot0to31 & 0x1Fu;
+    editDisplayHoldSec_ = 0.0;
+    pushStaticToneRegisters();
+}
+
+void JX8PStandaloneEngine::setToneParam(uint8_t paramIndex, uint8_t val7) {
+    if (paramIndex >= 48) return;
+    const size_t idx = 11u + size_t(paramIndex);
+    if (JX8PSysex::isUnusedToneByte(idx)) return;
+    tone_[idx] = val7 & 0x7Fu;
+    editParamIdx_ = paramIndex;
+    editDisplayHoldSec_ = 2.0;
+    pushStaticToneRegisters();
+}
+
+uint8_t JX8PStandaloneEngine::getToneParam(uint8_t paramIndex) const noexcept {
+    if (paramIndex >= 48) return 0;
+    return tone_[11u + size_t(paramIndex)] & 0x7Fu;
+}
+
+std::string JX8PStandaloneEngine::getCurrentToneName() const {
+    return JX8PSysex::toneNameString(tone_);
+}
+
+void JX8PStandaloneEngine::setKeyAssignMode(int mode0to5) noexcept {
+    const int next = std::clamp(mode0to5, 0, 5);
+    if (next == keyAssignMode_) return;
+    keyAssignMode_ = next;
+    allNotesOff();
+}
+
+void JX8PStandaloneEngine::setAftertouchMode(int mode0to3) noexcept {
+    aftertouchMode_ = std::clamp(mode0to3, 0, 3);
+}
+
+uint8_t JX8PStandaloneEngine::getAftertouchMask() const noexcept {
+    if (aftertouchMode_ == 1) return 0x01u;
+    if (aftertouchMode_ == 2) return 0x02u;
+    if (aftertouchMode_ == 3) return 0x04u;
+    return 0x00u;
+}
+
+void JX8PStandaloneEngine::setBendRangeIndex(int idx0to3) noexcept {
+    bendRangeIdx_ = std::clamp(idx0to3, 0, 3);
+}
+
+void JX8PStandaloneEngine::setPortamentoTime(float norm01) noexcept {
+    portaTime_ = std::clamp(norm01, 0.0f, 1.0f);
+}
+
+void JX8PStandaloneEngine::setEditSlider(float norm01) noexcept {
+    editSlider_ = std::clamp(norm01, 0.0f, 1.0f);
+    if (editMode_ == 7) {
+        setToneParam(editParamIdx_, uint8_t(std::lround(editSlider_ * 127.0f)));
+    }
+}
+
+void JX8PStandaloneEngine::setPitchBend(float bipolar) noexcept {
+    pitchBend_ = std::clamp(bipolar, -1.0f, 1.0f);
+}
+
+void JX8PStandaloneEngine::setModWheel(float norm01) noexcept {
+    modWheel_ = std::clamp(norm01, 0.0f, 1.0f);
+}
+
+void JX8PStandaloneEngine::setAftertouchSlider(float norm01) noexcept {
+    aftertouchSlider_ = std::clamp(norm01, 0.0f, 1.0f);
+}
+
+void JX8PStandaloneEngine::setChannelPressure(float norm01) noexcept {
+    channelPressure_ = std::clamp(norm01, 0.0f, 1.0f);
+}
+
+void JX8PStandaloneEngine::setHoldPedal(bool down) noexcept {
+    holdPedal_ = down;
+    if (holdPedal_) return;
+    for (auto& v : voices_) {
+        if (!v.heldByPedal) continue;
+        v.heldByPedal = false;
+        v.gate = false;
+        if (v.env1.stage != EnvStage::Idle) v.env1.stage = EnvStage::Release;
+        if (v.env2.stage != EnvStage::Idle) v.env2.stage = EnvStage::Release;
+    }
+}
+
+void JX8PStandaloneEngine::setMasterTuneHz(double hz) noexcept {
+    masterTuneHz_ = std::clamp(hz, 436.0, 448.0);
+}
+
+void JX8PStandaloneEngine::setMidiVolume(float norm01) noexcept {
+    midiVolume_ = std::clamp(norm01, 0.0f, 1.0f);
+}
+
+void JX8PStandaloneEngine::setEditMode(uint8_t mode, uint8_t paramIdx) noexcept {
+    editMode_ = mode;
+    if (paramIdx < 48) editParamIdx_ = paramIdx;
+}
+
+void JX8PStandaloneEngine::setBankAndSlot(uint8_t bank0to3, uint8_t slot0to31) noexcept {
+    activeBank_ = bank0to3 & 0x03u;
+    activeToneNum_ = slot0to31 & 0x1Fu;
+}
+
+void JX8PStandaloneEngine::writeSh(uint8_t muxChan, uint16_t val12) {
+    const uint16_t clamped = std::min<uint16_t>(val12, 0x0FFFu);
+    analog_.writeMuxSelect(muxChan);
+    analog_.writeDac12(uint8_t((clamped & 0x0Fu) << 4), uint8_t(clamped >> 4));
+    analog_.writeShStrobe(true);
+    analog_.writeShStrobe(false);
+}
+
+void JX8PStandaloneEngine::writeVoicePit(int voice, int dco, double freqHz, double dcoClkHz) {
+    if (voice < 0 || voice >= 6) return;
+    const double safeHz = std::clamp(freqHz, 8.0, sampleRate_ * 0.44);
+    const int div = std::clamp(int(std::lround(dcoClkHz / safeHz)), 2, 65535);
+    const int chip = (dco == 0 ? 0 : 2) + (voice >= 3 ? 1 : 0);
+    const uint8_t ch = uint8_t(voice % 3);
+    analog_.write8253(chip, 3u, uint8_t((ch << 6) | 0x36u));
+    analog_.write8253(chip, ch, uint8_t(div & 0xFF));
+    analog_.write8253(chip, ch, uint8_t((div >> 8) & 0xFF));
+}
+
+void JX8PStandaloneEngine::pushStaticToneRegisters() {
+    const int dco1Range = (tone_[11] >> 5) & 3;
+    const int dco1Wave  = (tone_[12] >> 5) & 3;
+    const int dco2Range = (tone_[16] >> 5) & 3;
+    const int dco2Wave  = (tone_[17] >> 5) & 3;
+    const int xmodStep  = (tone_[18] >> 5) & 3;
+    const int hpfStep   = (tone_[33] >> 5) & 3;
+    const int chorStep  = (tone_[43] < 32) ? 0 : ((tone_[43] < 64) ? 1 : 2);
+
+    const uint8_t portA = uint8_t(rangeStepToPortANibble(dco1Range) | (rangeStepToPortANibble(dco2Range) << 4));
+    const uint8_t portB = uint8_t(xmodStepToPortBBits(xmodStep) | ((hpfStep & 3) << 4) | chorusStepToPortBBits(chorStep));
+    const uint8_t portC = uint8_t(waveStepToPortCBits(dco1Wave) | (waveStepToPortCBits(dco2Wave) << 3));
+
+    analog_.write8155(1, portA);
+    analog_.write8155(2, portB);
+    analog_.write8155(3, portC);
+    analog_.write8155(4, 0x66u); // Nominal PLL divider 102 (fine tune folded into PIT freq)
+    analog_.write8155(5, 0xC0u);
+
+    // DCO1/DCO2 saw-vs-pulse selector DACs (0x800 selects Pulse; != 0x800 selects Saw)
+    const uint16_t dco1Dac = (dco1Wave == 2) ? 0x800u : 0x400u;
+    const uint16_t dco2Dac = (dco2Wave == 2) ? 0x800u : 0x400u;
+    for (int v = 0; v < 6; ++v) {
+        writeSh(uint8_t(0xC0 + v), dco1Dac);
+        writeSh(uint8_t(0xC8 + v), dco2Dac);
+    }
+
+    const uint16_t mix1 = uint16_t(std::lround((float(tone_[28]) / 127.0f) * 4095.0f));
+    const uint16_t res  = uint16_t(std::lround((float(tone_[35]) / 127.0f) * 4095.0f));
+    const uint16_t vcaL = uint16_t(std::lround((float(tone_[41]) / 127.0f) * 4095.0f));
+    writeSh(0xD6u, mix1);
+    writeSh(0xD7u, res);
+    writeSh(0xE7u, uint16_t(4095u - vcaL)); // Active-low VCA level
+}
+
+float JX8PStandaloneEngine::velocityScale(float vel01, int dynStep) const noexcept {
+    const float v = std::clamp(vel01, 0.0f, 1.0f);
+    if (dynStep <= 0) return 1.0f;
+    if (dynStep == 1) return 0.50f + 0.50f * v;
+    if (dynStep == 2) return 0.22f + 0.78f * v;
+    return 0.05f + 0.95f * v * v;
+}
+
+double JX8PStandaloneEngine::envKeyFollowScale(int midiNote, int kfStep) noexcept {
+    // Manual p. 14 Note 2:
+    // OFF: uniform; 1: C7(96) is 0.5x C2(36); 2: midpoint is 0.5x; 3: quarter span is 0.5x
+    if (kfStep <= 0) return 1.0;
+    const double rel = std::max(0.0, double(midiNote - 36));
+    if (kfStep == 1) return std::pow(2.0, -rel / 60.0);
+    if (kfStep == 2) return std::pow(2.0, -rel / 30.0);
+    return std::pow(2.0, -rel / 15.0);
+}
+
+float JX8PStandaloneEngine::rate7ToSeconds(uint8_t val7, bool isAttack) noexcept {
+    const double n = double(std::clamp<int>(val7, 0, 127)) / 127.0;
+    const double minSec = isAttack ? 0.002 : 0.006;
+    const double maxSec = isAttack ? 4.5 : 8.0;
+    return float(minSec * std::pow(maxSec / minSec, n));
+}
+
+float JX8PStandaloneEngine::evaluateEnvSource(const Voice& v, int modeStep) const noexcept {
+    // 0 = ENV-2 Inverted, 1 = ENV-2 Normal, 2 = ENV-1 Inverted, 3 = ENV-1 Normal
+    if (modeStep == 0) return -v.env2.value;
+    if (modeStep == 1) return v.env2.value;
+    if (modeStep == 2) return -v.env1.value;
+    return v.env1.value;
+}
+
+void JX8PStandaloneEngine::triggerVoice(int idx, int midiNote, float vel01,
+                                        float detuneCents, bool retriggerEnv) {
+    if (idx < 0 || idx >= 6) return;
+    auto& v = voices_[size_t(idx)];
+    const bool wasActive = v.active;
+    v.active = true;
+    v.gate = true;
+    v.heldByPedal = false;
+    v.note = midiNote;
+    v.velocity = std::clamp(vel01, 0.01f, 1.0f);
+    v.targetNote = double(midiNote);
+    v.unisonOffsetCents = detuneCents;
+    v.age = ++voiceAgeCounter_;
+
+    if (!portaOn_ || (!wasActive && !retriggerEnv)) {
+        v.currentNote = portaOn_ ? lastTriggeredNote_ : double(midiNote);
+    }
+    if (!portaOn_) {
+        v.currentNote = double(midiNote);
+    }
+    lastTriggeredNote_ = double(midiNote);
+
+    if (retriggerEnv || !wasActive || v.env2.stage == EnvStage::Idle || v.env2.stage == EnvStage::Release) {
+        v.env1.stage = EnvStage::Attack;
+        v.env2.stage = EnvStage::Attack;
+        v.lfoDelaySec = 0.0;
+    }
+}
+
+int JX8PStandaloneEngine::allocatePolyVoice(int midiNote, bool reuseSameNote) {
+    if (reuseSameNote) {
+        for (int i = 0; i < 6; ++i) {
+            if (voices_[size_t(i)].active && voices_[size_t(i)].note == midiNote) return i;
+        }
+    }
+    for (int step = 0; step < 6; ++step) {
+        const int idx = (nextPolyRobin_ + step) % 6;
+        if (!voices_[size_t(idx)].active) {
+            nextPolyRobin_ = (idx + 1) % 6;
+            return idx;
+        }
+    }
+    // Prefer oldest releasing voice, otherwise oldest active voice
+    int bestRelease = -1;
+    uint64_t oldestRelAge = UINT64_MAX;
+    int bestAny = 0;
+    uint64_t oldestAnyAge = UINT64_MAX;
+    for (int i = 0; i < 6; ++i) {
+        const auto& v = voices_[size_t(i)];
+        if (!v.gate && v.age < oldestRelAge) {
+            oldestRelAge = v.age;
+            bestRelease = i;
+        }
+        if (v.age < oldestAnyAge) {
+            oldestAnyAge = v.age;
+            bestAny = i;
+        }
+    }
+    const int chosen = (bestRelease >= 0) ? bestRelease : bestAny;
+    nextPolyRobin_ = (chosen + 1) % 6;
+    return chosen;
+}
+
+void JX8PStandaloneEngine::noteOn(int midiNote, int velocity) {
+    if (velocity <= 0) {
+        noteOff(midiNote);
+        return;
+    }
+    const int note = std::clamp(midiNote, 0, 127);
+    const float vel01 = float(std::clamp(velocity, 1, 127)) / 127.0f;
+
+    // Solo-1 (mode 2) & Solo-2 (mode 5)
+    if (keyAssignMode_ == 2 || keyAssignMode_ == 5) {
+        const bool hadNotes = (monoStackSize_ > 0);
+        if (monoStackSize_ < int(monoNoteStack_.size())) {
+            monoNoteStack_[size_t(monoStackSize_)] = note;
+            monoVelStack_[size_t(monoStackSize_)] = velocity;
+            ++monoStackSize_;
+        }
+        const bool retrigger = (keyAssignMode_ == 2) || !hadNotes;
+        triggerVoice(0, note, vel01, 0.0f, retrigger);
+        for (int i = 1; i < 6; ++i) {
+            voices_[size_t(i)].gate = false;
+            voices_[size_t(i)].heldByPedal = false;
+            if (voices_[size_t(i)].env2.stage != EnvStage::Idle) {
+                voices_[size_t(i)].env1.stage = EnvStage::Release;
+                voices_[size_t(i)].env2.stage = EnvStage::Release;
+            }
+        }
+        return;
+    }
+
+    // Unison-1 (mode 1) & Unison-2 (mode 4): 2 voices per note -> 3 pairs (0/1, 2/3, 4/5)
+    if (keyAssignMode_ == 1 || keyAssignMode_ == 4) {
+        const float spreadCents = 4.0f + (float(unisonDetune_) / 127.0f) * 32.0f;
+        int chosenPair = -1;
+        for (int p = 0; p < 3; ++p) {
+            if (keyAssignMode_ == 4 && voices_[size_t(p * 2)].active && voices_[size_t(p * 2)].note == note) {
+                chosenPair = p;
+                break;
+            }
+        }
+        if (chosenPair < 0) {
+            for (int p = 0; p < 3; ++p) {
+                if (!voices_[size_t(p * 2)].active) {
+                    chosenPair = p;
+                    break;
+                }
+            }
+        }
+        if (chosenPair < 0) {
+            uint64_t oldest = UINT64_MAX;
+            chosenPair = 0;
+            for (int p = 0; p < 3; ++p) {
+                if (voices_[size_t(p * 2)].age < oldest) {
+                    oldest = voices_[size_t(p * 2)].age;
+                    chosenPair = p;
+                }
+            }
+        }
+        const bool retrigger = (keyAssignMode_ == 1) || !voices_[size_t(chosenPair * 2)].gate;
+        triggerVoice(chosenPair * 2,     note, vel01, -spreadCents * 0.5f, retrigger);
+        triggerVoice(chosenPair * 2 + 1, note, vel01, +spreadCents * 0.5f, retrigger);
+        return;
+    }
+
+    // Poly-1 (mode 0) & Poly-2 (mode 3)
+    const bool reuse = (keyAssignMode_ == 3);
+    const int vIdx = allocatePolyVoice(note, reuse);
+    triggerVoice(vIdx, note, vel01, 0.0f, true);
+}
+
+void JX8PStandaloneEngine::noteOff(int midiNote) {
+    const int note = std::clamp(midiNote, 0, 127);
+
+    // Solo modes: pop note stack and return to previous held note if present
+    if (keyAssignMode_ == 2 || keyAssignMode_ == 5) {
+        for (int i = 0; i < monoStackSize_; ++i) {
+            if (monoNoteStack_[size_t(i)] != note) continue;
+            for (int j = i + 1; j < monoStackSize_; ++j) {
+                monoNoteStack_[size_t(j - 1)] = monoNoteStack_[size_t(j)];
+                monoVelStack_[size_t(j - 1)] = monoVelStack_[size_t(j)];
+            }
+            --monoStackSize_;
+            break;
+        }
+        if (monoStackSize_ > 0) {
+            const int prevNote = monoNoteStack_[size_t(monoStackSize_ - 1)];
+            const float prevVel = float(monoVelStack_[size_t(monoStackSize_ - 1)]) / 127.0f;
+            triggerVoice(0, prevNote, prevVel, 0.0f, keyAssignMode_ == 2);
+            return;
+        }
+        if (holdPedal_) {
+            voices_[0].heldByPedal = true;
+            return;
+        }
+        voices_[0].gate = false;
+        if (voices_[0].env1.stage != EnvStage::Idle) voices_[0].env1.stage = EnvStage::Release;
+        if (voices_[0].env2.stage != EnvStage::Idle) voices_[0].env2.stage = EnvStage::Release;
+        return;
+    }
+
+    for (auto& v : voices_) {
+        if (!v.active || !v.gate || v.note != note) continue;
+        if (holdPedal_) {
+            v.heldByPedal = true;
+            continue;
+        }
+        v.gate = false;
+        if (v.env1.stage != EnvStage::Idle) v.env1.stage = EnvStage::Release;
+        if (v.env2.stage != EnvStage::Idle) v.env2.stage = EnvStage::Release;
+    }
+}
+
+void JX8PStandaloneEngine::allNotesOff() {
+    monoStackSize_ = 0;
+    holdPedal_ = false;
+    for (int i = 0; i < 6; ++i) {
+        voices_[size_t(i)].gate = false;
+        voices_[size_t(i)].heldByPedal = false;
+        voices_[size_t(i)].active = false;
+        voices_[size_t(i)].env1 = AdsrState{};
+        voices_[size_t(i)].env2 = AdsrState{};
+        voices_[size_t(i)].gateSmooth = 0.0f;
+        writeSh(uint8_t(0xE0 + i), 0u);
+    }
+}
+
+void JX8PStandaloneEngine::resetAllControllers() {
+    pitchBend_ = 0.0f;
+    modWheel_ = 0.0f;
+    modPush_ = false;
+    channelPressure_ = 0.0f;
+    midiVolume_ = 1.0f;
+    setHoldPedal(false);
+}
+
+void JX8PStandaloneEngine::stepAdsr(AdsrState& env, float aSec, float dSec, float sus,
+                                    float rSec, double dtSec) {
+    if (env.stage == EnvStage::Idle) {
+        env.value = 0.0f;
+        return;
+    }
+    if (env.stage == EnvStage::Attack) {
+        const float step = float(dtSec / std::max(0.001, double(aSec)));
+        env.value += step;
+        if (env.value >= 1.0f) {
+            env.value = 1.0f;
+            env.stage = EnvStage::Decay;
+        }
+        return;
+    }
+    if (env.stage == EnvStage::Decay) {
+        const float coeff = float(1.0 - std::exp(-dtSec / std::max(0.002, double(dSec) * 0.35)));
+        env.value += (sus - env.value) * coeff;
+        if (std::abs(env.value - sus) < 0.002f) {
+            env.value = sus;
+            env.stage = EnvStage::Sustain;
+        }
+        return;
+    }
+    if (env.stage == EnvStage::Sustain) {
+        env.value = sus;
+        return;
+    }
+    const float coeff = float(1.0 - std::exp(-dtSec / std::max(0.003, double(rSec) * 0.35)));
+    env.value -= env.value * coeff;
+    if (env.value < 0.0005f) {
+        env.value = 0.0f;
+        env.stage = EnvStage::Idle;
+    }
+}
+
+void JX8PStandaloneEngine::stepControlTick(double dtSec) {
+    if (editDisplayHoldSec_ > 0.0) {
+        editDisplayHoldSec_ = std::max(0.0, editDisplayHoldSec_ - dtSec);
+    }
+    ledBlinkPhaseSec_ += dtSec;
+    if (ledBlinkPhaseSec_ >= 1.0) ledBlinkPhaseSec_ -= 1.0;
+
+    // Step global LFO (0.15 Hz .. 18 Hz exponential mapping)
+    const double lfoHz = 0.15 * std::pow(120.0, double(tone_[46]) / 127.0);
+    const double prevPhase = lfoPhase_;
+    lfoPhase_ += lfoHz * dtSec;
+    if (lfoPhase_ >= 1.0) {
+        lfoPhase_ -= 1.0;
+        lfoRng_ = lfoRng_ * 1664525u + 1013904223u;
+        lfoRandVal_ = float(int32_t(lfoRng_)) * (1.0f / 2147483648.0f);
+    }
+    const int lfoWaveStep = (tone_[44] < 32) ? 0 : ((tone_[44] < 64) ? 1 : 2); // 0=RND, 1=SQR, 2=SIN
+    float lfoVal = float(std::sin(lfoPhase_ * kTwoPi));
+    if (lfoWaveStep == 0) lfoVal = lfoRandVal_;
+    if (lfoWaveStep == 1) lfoVal = (lfoPhase_ < 0.5) ? 1.0f : -1.0f;
+    (void)prevPhase;
+
+    const double lfoDelayTarget = (double(tone_[45]) / 127.0) * 3.0;
+
+    // Effective aftertouch: combine left-cheek slider & MIDI channel pressure (mutually exclusive target)
+    const float atIntensity = std::clamp(aftertouchSlider_ * std::max(channelPressure_, aftertouchSlider_ > 0.01f ? 1.0f : 0.0f), 0.0f, 1.0f);
+    const float atVib   = (aftertouchMode_ == 1) ? atIntensity : 0.0f;
+    const float atBrill = (aftertouchMode_ == 2) ? atIntensity : 0.0f;
+    const float atVol   = (aftertouchMode_ == 3) ? atIntensity : 0.0f;
+
+    // Master Volume * Aftertouch Volume -> S&H 0xE6 (0x800 nominal unity, up to 0xFFF with AT Vol)
+    const float masterNorm = std::clamp(midiVolume_ * (0.5f + 0.5f * atVol), 0.0f, 1.0f);
+    writeSh(0xE6u, uint16_t(std::lround(masterNorm * 4095.0f)));
+
+    // Tone parameters
+    const int dco1Range = (tone_[11] >> 5) & 3;
+    const int dco2Range = (tone_[16] >> 5) & 3;
+    const double dco1Clk = rangeStepToDcoClock(dco1Range);
+    const double dco2Clk = rangeStepToDcoClock(dco2Range);
+
+    const double dco1TuneSemi = (double(tone_[13]) / 127.0) * 24.0 - 12.0;
+    const double dco2TuneSemi = (double(tone_[19]) / 127.0) * 24.0 - 12.0;
+    const double dco2FineCents = (double(tone_[20]) / 127.0) * 100.0 - 50.0;
+    const float dco1LfoAmt = float(tone_[14]) / 127.0f;
+    const float dco1EnvAmt = float(tone_[15]) / 127.0f;
+    const float dco2LfoAmt = float(tone_[21]) / 127.0f;
+    const float dco2EnvAmt = float(tone_[22]) / 127.0f;
+    const int dcoDynStep   = (tone_[26] >> 5) & 3;
+    const int dcoEnvMode   = (tone_[27] >> 5) & 3;
+
+    const float mix2Base   = float(tone_[29]) / 127.0f;
+    const float mixEnvAmt  = float(tone_[30]) / 127.0f;
+    const int mixDynStep   = (tone_[31] >> 5) & 3;
+    const int mixEnvMode   = (tone_[32] >> 5) & 3;
+
+    const float vcfBase    = float(tone_[34]) / 127.0f;
+    const float vcfLfoAmt  = float(tone_[36]) / 127.0f;
+    const float vcfEnvAmt  = float(tone_[37]) / 127.0f;
+    const float vcfKeyAmt  = float(tone_[38]) / 127.0f;
+    const int vcfDynStep   = (tone_[39] >> 5) & 3;
+    const int vcfEnvMode   = (tone_[40] >> 5) & 3;
+    const int vcaDynStep   = (tone_[42] >> 5) & 3;
+    const bool vcaUseEnv2  = (tone_[58] >= 64);
+
+    const float e1A = rate7ToSeconds(tone_[47], true);
+    const float e1D = rate7ToSeconds(tone_[48], false);
+    const float e1S = float(tone_[49]) / 127.0f;
+    const float e1R = rate7ToSeconds(tone_[50], false);
+    const int   e1Kf = (tone_[51] >> 5) & 3;
+
+    const float e2A = rate7ToSeconds(tone_[52], true);
+    const float e2D = rate7ToSeconds(tone_[53], false);
+    const float e2S = float(tone_[54]) / 127.0f;
+    const float e2R = rate7ToSeconds(tone_[55], false);
+    const int   e2Kf = (tone_[56] >> 5) & 3;
+
+    const double bendSemi = double(pitchBend_) * double(bendRangeSemitones(bendRangeIdx_));
+    const float bendLfoScale = (0.25f + 0.75f * (float(bendLfoDepth_) / 127.0f));
+    const float perfVibAmt = std::clamp(modWheel_ * bendLfoScale + (modPush_ ? bendLfoScale : 0.0f) + atVib * 0.75f, 0.0f, 1.5f);
+
+    const double portaSec = 0.005 + double(portaTime_) * double(portaTime_) * 1.4;
+    const double portaAlpha = portaOn_ ? (1.0 - std::exp(-dtSec / portaSec)) : 1.0;
+
+    for (int i = 0; i < 6; ++i) {
+        auto& v = voices_[size_t(i)];
+        if (!v.active) {
+            writeSh(uint8_t(0xE0 + i), 0u);
+            continue;
+        }
+
+        v.currentNote += (v.targetNote - v.currentNote) * portaAlpha;
+        v.lfoDelaySec += dtSec;
+        const float lfoEnv = (lfoDelayTarget > 0.005)
+            ? float(std::clamp(v.lfoDelaySec / lfoDelayTarget, 0.0, 1.0))
+            : 1.0f;
+
+        const double k1 = envKeyFollowScale(v.note, e1Kf);
+        const double k2 = envKeyFollowScale(v.note, e2Kf);
+        stepAdsr(v.env1, float(e1A * k1), float(e1D * k1), e1S, float(e1R * k1), dtSec);
+        stepAdsr(v.env2, float(e2A * k2), float(e2D * k2), e2S, float(e2R * k2), dtSec);
+
+        const float gateTarget = v.gate ? 1.0f : 0.0f;
+        const float gateAlpha = float(1.0 - std::exp(-dtSec / (v.gate ? 0.003 : 0.012)));
+        v.gateSmooth += (gateTarget - v.gateSmooth) * gateAlpha;
+
+        const float vcaEnvRaw = vcaUseEnv2 ? v.env2.value : v.gateSmooth;
+        const float vcaOut = std::clamp(vcaEnvRaw * velocityScale(v.velocity, vcaDynStep), 0.0f, 1.0f);
+        if (!v.gate && vcaOut < 0.0008f && v.env2.stage == EnvStage::Idle) {
+            v.active = false;
+            writeSh(uint8_t(0xE0 + i), 0u);
+            continue;
+        }
+
+        // Pitch modulation (LFO + ENV + Pitch Bend + Performance Vibrato)
+        const float dcoEnvVal = evaluateEnvSource(v, dcoEnvMode) * velocityScale(v.velocity, dcoDynStep);
+        const double lfoVoice = double(lfoVal) * double(lfoEnv);
+        const double vibSemi1 = lfoVoice * (double(dco1LfoAmt) * 2.0 + double(perfVibAmt) * 1.2);
+        const double vibSemi2 = lfoVoice * (double(dco2LfoAmt) * 2.0 + double(perfVibAmt) * 1.2);
+        const double envSemi1 = double(dcoEnvVal) * double(dco1EnvAmt) * 12.0;
+        const double envSemi2 = double(dcoEnvVal) * double(dco2EnvAmt) * 12.0;
+
+        // Hardware DCO range offsets: 8' is unity; 16' is -1 oct, 4' is +1 oct, 2' is +2 oct via Port A!
+        // Because Port A already applies the octave divider to dco1Clk/dco2Clk, compute base 8' Hz here:
+        const double baseNote1 = v.currentNote + dco1TuneSemi + bendSemi + vibSemi1 + envSemi1 + double(v.unisonOffsetCents) * 0.01;
+        const double baseNote2 = v.currentNote + dco2TuneSemi + bendSemi + vibSemi2 + envSemi2 + (dco2FineCents + double(v.unisonOffsetCents)) * 0.01;
+        const double hz1 = masterTuneHz_ * std::pow(2.0, (baseNote1 - 69.0) / 12.0) * (dco1Clk / 1000000.0);
+        const double hz2 = masterTuneHz_ * std::pow(2.0, (baseNote2 - 69.0) / 12.0) * (dco2Clk / 1000000.0);
+        writeVoicePit(i, 0, hz1, dco1Clk);
+        writeVoicePit(i, 1, hz2, dco2Clk);
+
+        // DCO2 Mixer modulation
+        const float mixEnvVal = evaluateEnvSource(v, mixEnvMode) * velocityScale(v.velocity, mixDynStep);
+        const float mix2Out = std::clamp(mix2Base + mixEnvVal * mixEnvAmt * 0.65f, 0.0f, 1.0f);
+        writeSh(uint8_t(0xD0 + i), uint16_t(std::lround(mix2Out * 4095.0f)));
+
+        // VCF Cutoff CV (Base + ENV*Dyn + LFO + KeyFollow + Aftertouch Brilliance)
+        const float vcfEnvVal = evaluateEnvSource(v, vcfEnvMode) * velocityScale(v.velocity, vcfDynStep);
+        const float keyFollow = float((v.currentNote - 60.0) / 60.0) * vcfKeyAmt * 0.45f;
+        const float vcfLfo = float(lfoVoice) * vcfLfoAmt * 0.35f;
+        const float vcfCv = std::clamp(vcfBase * 0.85f + vcfEnvVal * vcfEnvAmt * 0.75f + vcfLfo + keyFollow + atBrill * 0.35f, 0.0f, 1.0f);
+        writeSh(uint8_t(0xD8 + i), uint16_t(std::lround(vcfCv * 4095.0f)));
+        writeSh(uint8_t(0xE0 + i), uint16_t(std::lround(vcaOut * 4095.0f)));
+    }
+}
+
+void JX8PStandaloneEngine::processAudio(float* outL, float* outR, int numSamples, float masterGain) {
+    if (outL == nullptr || numSamples <= 0) return;
+    constexpr int kControlBlock = 32;
+    int pos = 0;
+    while (pos < numSamples) {
+        const int n = std::min(kControlBlock, numSamples - pos);
+        stepControlTick(double(n) / sampleRate_);
+        for (int s = 0; s < n; ++s) {
+            float l = 0.0f;
+            float r = 0.0f;
+            analog_.renderSample(l, r);
+            outL[pos + s] = std::clamp(l * masterGain, -1.0f, 1.0f);
+            if (outR != nullptr && outR != outL) {
+                outR[pos + s] = std::clamp(r * masterGain, -1.0f, 1.0f);
+            }
+        }
+        pos += n;
+    }
+}
+
+std::string JX8PStandaloneEngine::getVfdText() const {
+    char out[17]{};
+    std::memset(out, ' ', 16);
+
+    if (editMode_ == 7 || editDisplayHoldSec_ > 0.0) {
+        const int specIdx = findToneSpecIndexByParam(editParamIdx_);
+        if (specIdx >= 0) {
+            const auto& sp = toneParamSpecs()[size_t(specIdx)];
+            const std::string valStr = formatToneParamValue(sp, int(getToneParam(editParamIdx_)));
+            std::snprintf(out, sizeof(out), "%-12.12s%4.4s", sp.vfdTag, valStr.c_str());
+            return std::string(out, 16);
+        }
+    }
+
+    // Authentic 1985 Roland JX-8P VFD bank prefix format ("  P17 SOUNDTRACK", "..P01 PIANO 4   ")
+    const int num1to32 = int(activeToneNum_ & 0x1Fu) + 1;
+    char prefix[7]{};
+    if (activeBank_ == 0) std::snprintf(prefix, sizeof(prefix), "  C%02d ", num1to32);
+    if (activeBank_ == 1) std::snprintf(prefix, sizeof(prefix), "  I%02d ", num1to32);
+    if (activeBank_ == 2) std::snprintf(prefix, sizeof(prefix), "  P%02d ", num1to32);
+    if (activeBank_ == 3) std::snprintf(prefix, sizeof(prefix), "..P%02d ", num1to32);
+
+    std::memcpy(out, prefix, 6);
+    for (int i = 0; i < 10; ++i) {
+        const uint8_t c = tone_[size_t(i)] & 0x7Fu;
+        out[6 + i] = (c >= 0x20u && c <= 0x7Eu) ? char(c) : ' ';
+    }
+    return std::string(out, 16);
+}
+
+JX8PBoard::PanelLeds JX8PStandaloneEngine::getPanelLeds() const noexcept {
+    JX8PBoard::PanelLeds leds;
+    const bool blinkOn = ledBlinkPhaseSec_ < 0.55;
+    leds.poly   = (keyAssignMode_ == 0) || (keyAssignMode_ == 3 && blinkOn);
+    leds.unison = (keyAssignMode_ == 1) || (keyAssignMode_ == 4 && blinkOn);
+    leds.solo   = (keyAssignMode_ == 2) || (keyAssignMode_ == 5 && blinkOn);
+    leds.atVibrato    = (aftertouchMode_ == 1);
+    leds.atBrilliance = (aftertouchMode_ == 2);
+    leds.atVolume     = (aftertouchMode_ == 3);
+    return leds;
+}
+
+} // namespace jx8p

@@ -1,87 +1,97 @@
 # OpenAM-JX8P
 
-Hardware-level dual-CPU emulator of the 1985 Roland JX-8P 6-voice programmable polyphonic analog synthesizer with a built-in 35-slider Roland PG-800 hardware programmer, packaged as a VST3, AU, LV2, and Standalone instrument plugin with JUCE 8. It executes both original Roland JX-8P v2.1 firmware ROMs in lockstep at 1.0 MHz on emulated Hitachi HD6303R (CPU A) and Intel 8031 (CPU B) microcontrollers, driving the NEC FIP16A5 VFD, front-panel switch matrix, uPD7001 serial ADC, bit-banged PG-800 serial interface, 4x Intel 8253 DCO timers, uPD8155H dividers and DCO2 PLL fine-tune timer, 12-bit DAC + 36 CD4051 sample-and-hold channels, 6-voice IR3R05 analog filter/VCA board, and Roland MN3009/MN3011 stereo BBD chorus.
+Cross-platform JUCE 8 emulator of the **1985 Roland JX-8P** 6-voice dual-CPU programmable analog polyphonic synthesizer and **May 1985 Roland PG-800** hardware programmer, packaged as **VST3**, **AU** (macOS Universal), **LV2** (Linux), **CLAP**, and **Standalone**.
 
-Unofficial preservation project: not made, endorsed, or supported by Roland Corporation.
+- **Ready to play on cold boot (Zero ROMs required):** Ships with **632 verified open-web 1985 Roland JX-8P SysEx presets** driven directly through the real 6-voice `JX8PAnalog` silicon (`4x 8253` DCOs, `IR3R05` 4-pole OTA VCF/VCA, 4-step RC HPF, and `MN3009` + `MN3101` stereo BBD chorus) via the pure C++17 `JX8PStandaloneEngine`.
+- **Optional BYOR Dual-CPU Hardware Emulation:** Load your own legally dumped Roland JX-8P v2.1 EPROMs (`jx8p21a.rom` + `jx8-21b.rom`) to boot both original microcontrollers (`Hitachi HD6303R` CPU A + `Intel 8031` CPU B) in lockstep at 1.0 MHz.
 
-![OpenAM-JX8P front panel](docs/screenshots/preview.png)
+*Unofficial preservation project: not made, endorsed, or supported by Roland Corporation.*
+
+![OpenAM-JX8P 1985 Roland JX-8P front panel](docs/screenshots/preview.png)
 
 [Install plugins with OpenVST Manager](https://github.com/alanmarcero/alan-m-OpenVSTManager-releases/releases/latest) | [All plugins at alanmarcero.com/plugins](https://alanmarcero.com/plugins)
 
-## Bring your own ROM
+## Built-in May 1985 Roland PG-800 Programmer
 
-No proprietary Roland ROM files are included in this repository. Supply your own legally dumped Roland JX-8P v2.1 dual-CPU EPROM pair (either raw files or a `.zip` archive containing both):
+Click **PG-800** in the top studio bar to expand the authentic 46-control **Roland PG-800** programmer deck directly beneath the 61-key keybed (23 continuous sliders, 18 detented slide switches including the 2-position `VCA MODE` and 3-position `CHORUS`/`LFO WAVE`, 3 fluted rotary knobs, `MANUAL`/`WRITE` pushbuttons, Level 2 controls, and the separated Live Silicon Telemetry Bay).
+
+![OpenAM-JX8P expanded May 1985 Roland PG-800 programmer](docs/screenshots/pg800-programmer.png)
+
+## Pre-Bundled Open-Web 1985 JX-8P Presets (632 Tones, Zero EPROMs)
+
+All bundled `.syx` banks live under [`presets/`](presets/) with SHA-256 verification, strict `< 0x80` MIDI legality checks, unused padding byte sanitization, and deduplication documented in [`docs/SYSEX.md`](docs/SYSEX.md) and [`presets/README.md`](presets/README.md).
+
+| Bank | Tones | Highlights |
+|---|---|---|
+| **Factory Preset A** (`P 1-32`) | 32 | Authentic 1985 ROM Bank A (`P01 Piano 1`, `P17 Soundtrack`, `P26 Poly Brass`...) |
+| **Factory Preset B** (`..P 1-32`) | 32 | Authentic 1985 ROM Bank B (`Piano 4`, `Strings 1`, `Choir`, `Vibes`, `JX-Jet`...) |
+| **Factory Internal** (`I 1-32`) | 32 | Authentic 1985 Factory Internal RAM (`POLYBRASS2`..`OPEN WIDE`) |
+| **Marc Schreier Collection** | 195 | Classic SynthZone JX-8P community tones (hygiene-filtered, multi-frame verified) |
+| **RCL9 Vintage Collection** | 341 | 1985-1989 vintage JX-8P ROM/RAM SysEx archives (empty & corrupted frames stripped) |
+| **Virtual M-16C Cartridge** (`C 1-32`) | 32 | Writable 32-slot virtual cartridge seeded from curated open-web tones |
+
+## Optional Bring Your Own ROM (Dual-CPU v2.1 Mode)
+
+No proprietary Roland firmware ROM binaries are included in this repository. To switch from Standalone Silicon mode into full dual-CPU hardware emulation, drop your own legally dumped Roland JX-8P v2.1 EPROM pair (or `.zip` containing both) onto the window, click **LOAD ROM**, or place them in one of the auto-discovered folders:
 
 | File | Description | Size |
 |---|---|---|
-| `jx8p21a.rom` | CPU A (`HD6303R`) system/panel firmware EPROM (`$C000-$FFFF`) | 16,384 bytes (16 KB) |
-| `jx8-21b.rom` | CPU B (`Intel 8031`) voice/envelope/DAC firmware EPROM (`$0000-$1FFF`) | 8,192 bytes (8 KB) |
-| `Roland_JX8P_v2.1.zip` (alternative) | ZIP archive containing both EPROM files above | Both ROMs |
+| `jx8p21a.rom` | CPU A (`HD6303R`) system/panel firmware EPROM (`$C000-$FFFF`) | 16,384 bytes |
+| `jx8-21b.rom` | CPU B (`Intel 8031`) voice/envelope/DAC firmware EPROM (`$0000-$1FFF`) | 8,192 bytes |
 
-On startup, OpenAM-JX8P automatically searches:
+Auto-discovered search paths:
+1. `<Documents>/Alan Marcero/OpenAM-JX8P/ROMs/`
+2. `<Documents>/OpenAM-JX8P/ROMs/` and `<Documents>/OpenAM-JX8P/`
+3. Legacy `<Documents>/OpenJX8P/ROMs/` and `<Documents>/OpenJX8P/`
+4. `<Downloads>/`, plugin/executable folder, `<cwd>/`, and `<cwd>/roms/`
 
-1. `<Documents>/OpenAM-JX8P/ROMs/` and `<Documents>/OpenAM-JX8P/`
-2. Legacy `<Documents>/OpenJX8P/ROMs/` and `<Documents>/OpenJX8P/`
-3. `<Downloads>/`
-4. The plugin/executable directory, `<cwd>/`, and `<cwd>/roms/`
+## Performance & Controls
 
-You can also click **LOAD ROM** in the top bar or drag and drop a `.zip`, `.rom`, `.bin`, or `.syx` file directly onto the plugin window.
+- **JX-8P-Inspired Pitch & Mod Wheels (Default) + Classic Bender Toggle:** Twin vertical ribbed wheels beside `C2` (`PITCH` spring-return vermilion bar, `MOD` latching continuous `CC 1` emerald bar) — switchable in **SETTINGS -> Interface & ROM** to the classic circular sculpted pewter **`PITCH BENDER / LFO`** 2-axis torus lever.
+- **Interactive 59-Entry `EDIT MAP`:** Click any parameter code (`11`..`95`) on the right side of the membrane panel to jump directly to that parameter in `PARAMETER` edit mode and sweep it with the left-cheek `EDIT` slider.
+- **Unified Right-Click / Alt-Click Menu:** Every parametric control opens the clean 3-item menu (`Lock Param`, `CC Assignment`, `Value`).
+- **61-Key Velocity & Aftertouch Keybed (`C2-C7`):** Click height sets velocity (`44..127`); vertical drag modulates aftertouch; horizontal drag glides across keys with clean off-keybed release. Optional QWERTY capture (`Z-M`, `Q-I`) defaults OFF in DAW plugins so host shortcuts are never stolen.
 
-## Built-in Roland PG-800 programmer
+## Hardware & Silicon Architecture
 
-Toggle **PG-800** in the header bar to dock the 35-slider Roland PG-800 programmer directly beneath the keybed. Each slider sends bit-banged PG-800 serial bytes into CPU A's `P1.7 / P2.0 / P2.1` hardware pins, updating the JX-8P edit buffer, VFD readout, and CPU B voice parameters in real time.
+| Subsystem | Implementation |
+|---|---|
+| Dual-CPU Core (`BYOR`) | `HD6303R` @ 1.0 MHz (`src/hw/HD6303R.{h,cpp}`) + `Intel 8031` @ 12.0 MHz (`src/hw/Intel8031.{h,cpp}`), lock-free fixed ring buffers, `uPD7001` ADC, `FIP16A5` VFD, bit-banged PG-800 serial |
+| Standalone Voice Engine | `JX8PStandaloneEngine` (`src/hw/JX8PStandaloneEngine.{h,cpp}`): all 6 Key Assign modes, dual ADSR with Manual p. 14 Key Follow (`1/2/3`), Velocity Dynamics (`OFF/1/2/3`), mutually-exclusive Aftertouch, driving real `JX8PAnalog` registers |
+| 6-Voice Analog Silicon | `JX8PAnalog` (`src/hw/JX8PAnalog.{h,cpp}`): 12 PolyBLEP DCOs + LFSR noise, `SYNC 1`, `SYNC 2` (`SYNC 1 + XMOD`), `XMOD`, 4-step RC HPF (`72.1 / 225.8 / 720.5 Hz`), 4-pole ZDF `IR3R05` OTA VCF/VCA, stereo `MN3009` + `MN3101` BBD Chorus (`OFF / I / II`) |
+| SysEx Codec | `JX8PSysex` (`src/hw/JX8PSysex.{h,cpp}`): multi-frame Level 1 APR (`67 B`), PGR (`11 B`), 32-patch Bank (`2,496 B`), Level 2 APR/IPR, and `.mid` SMF extraction |
 
-![OpenAM-JX8P with built-in PG-800 hardware programmer](docs/screenshots/pg800-programmer.png)
+See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) and [`docs/SYSEX.md`](docs/SYSEX.md) for hardware maps and SysEx details.
 
-## Emulated hardware architecture
+## Building from Source
 
-| Subsystem | Emulated hardware | Implementation details |
-|---|---|---|
-| CPU A (Control/UI) | Hitachi `HD6303R` @ 4.0 MHz XTAL / 1.0 MHz E-clock (`src/hw/HD6303R.h/.cpp`) | Executes unmodified 16 KB `jx8p21a.rom` (`$C000-$FFFF`), scanning the 8x8 switch matrix (`$4000-$4007`), driving the active-low LED latch (`$6000`), 2 KB working/keyscan RAM (`$8000-$87FF`), 2 KB battery-backed internal patch SRAM (`$A000-$A7FF`), 2 KB virtual `M-16C` Memory Cartridge (`$2000-$27FF`), MIDI IN UART, and inter-CPU serial link. |
-| CPU B (Voice/DAC) | Intel `8031` (MCS-51) @ 12.0 MHz XTAL / 1.0 MHz machine cycles (`src/hw/Intel8031.h/.cpp`) | Executes unmodified 8 KB `jx8-21b.rom` (`$0000-$1FFF`), running power-on 12-DCO comparator calibration, all 12 software envelopes (`ENV1`/`ENV2` x 6 voices), LFO, portamento, pitch bend, aftertouch, velocity dynamics, 2x software DAC interpolation, and MIDI OUT forwarding. |
-| Display | NEC `FIP16A5` 16-character VFD (`src/hw/FipVfd.h/.cpp`) | Bit-banged serial receiver on CPU A `P1.4/P1.5` decoding cursor positioning, blink attributes (including edited-patch blinking), scaled `00-99` readouts, and Roland envelope icons. |
-| DCO timers and PLL | 4x Intel `8253` PITs + `uPD8155H` dividers & fine-tune timer | 4.0 MHz master clock divided by 16-bit 8253 counters and uPD8155 Port A octave dividers (`16'/8'/4'/2'`, calibrated to `A = 440.07 Hz`), plus the uPD8155 Timer sub-cent DCO2 PLL fine-tune circuit (`0x60..0x9E`). |
-| DAC and S&H bus | 12-bit DAC + 36 `CD4051` sample-and-hold channels (`P1` MUX / `P3.2` strobe) | Latches per-voice DCO1/DCO2 saw charging CVs, DCO2 mix, VCF cutoff, and VCA envelope CVs plus global DCO1 mix, VCF resonance, VCA level, and master/aftertouch volume straight from CPU B. |
-| 6-voice analog board | `IR3R05` VCF/VCA + `MN3009`/`MN3011` BBD Chorus (`src/hw/JX8PAnalog.h/.cpp`) | Anti-aliased PolyBLEP Sawtooth, 50% Square, 20% Roland Pulse, and LFSR White Noise; Hard Sync 1, Sync 2, and analog Cross-Modulation (`XMOD`); 4-step RC HPF; 4-pole ZDF IR3R05 OTA low-pass filter and VCA; Roland stereo BBD chorus (`Off`, `Chorus I`, `Chorus II`). |
-| DAW state persistence | Internal SRAM + `M-16C` Cartridge RAM + live edit buffer | Saves and restores 2 KB Internal SRAM (32 user tones, chain, master tune, MIDI config), 2 KB virtual M-16C Cartridge RAM, and any unsaved edit buffer inside DAW projects. |
-
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the reverse-engineered dual-CPU memory map, inter-CPU serial protocol, switch matrix, and 36-channel DAC MUX table.
-
-## Front panel tips
-
-- Click **PG-800** in the header to toggle the 35-slider Roland PG-800 programmer panel.
-- Click **AUDITION** to hold a 5-note Cmaj9 chord through MIDI IN across presets such as Preset A `#17 SOUNDTRACK`, `#26 POLY BRASS`, and `#1 KLAVER1`.
-- Drag the **Roland Bender Paddle** left/right for pitch bend and upward for LFO vibrato modulation.
-- Click **v2.1** to reboot CPU A while holding Tone 1 and view Akira Matsui's ` 2.1   DEC 04/84` power-on banner.
-- Click **M-16C** to insert or eject the virtual 2 KB memory cartridge, and **PROT** to toggle hardware internal SRAM write protection.
-- Play via DAW MIDI, QWERTY (`Z-M` = C3-B3, `Q-I` = C4-C5), or by clicking/dragging the 61-key keybed (vertical position controls velocity).
-
-## Building from source
-
-Requires CMake 3.22+ and a C11/C++17 compiler. Formats default to VST3 and Standalone, plus AU on macOS and LV2 on Linux. Note that `OPENJX8P_BUILD_PLUGIN` defaults to `OFF` in `CMakeLists.txt`, so enable it explicitly when building the plugin. JUCE 8.0.9 is fetched from GitHub unless `-DOPENJX8P_JUCE_DIR=/path/to/JUCE` is set.
+Requires CMake 3.22+ and a C11/C++17 compiler. `OPENJX8P_BUILD_PLUGIN` defaults to **`ON`** in `CMakeLists.txt` (formats: `VST3`, `CLAP`, `Standalone`, plus `AU` on macOS Universal `arm64;x86_64` and `LV2` on Linux). Pass `-DOPENJX8P_JUCE_DIR=/path/to/JUCE` to use a local JUCE 8 checkout, or `-DJX8P_TRADEMARK_FREE=ON` to swap Roland branding on the faceplate to `OpenAM-JX8P`.
 
 ```bash
-cmake -B build -DCMAKE_BUILD_TYPE=Release -DOPENJX8P_BUILD_PLUGIN=ON
-cmake --build build --config Release
+cmake -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --config Release -j 4
+ctest --test-dir build --output-on-failure
 ```
 
-On Windows with LLVM `clang-cl`, `lld-link`, Ninja, and `xwin`:
+On Windows:
 
 ```powershell
 .\build.ps1
-# Or tests only:
+# Or pure C++17 core tests only:
 .\build.ps1 -TestsOnly
 ```
 
-Outputs are written under `build/OpenJX8P_artefacts/Release/` (`VST3/OpenAM-JX8P.vst3`, `AU/OpenAM-JX8P.component` on macOS, `LV2/OpenAM-JX8P.lv2` on Linux, and `Standalone/OpenAM-JX8P`).
-
-### Running tests and snapshot tool
+### Running Pure C++17 & Headless UI Verification
 
 ```bash
-./build/jx8p_tests /path/to/jx8p21a.rom /path/to/jx8-21b.rom
-./build/OpenJX8PShot_artefacts/Release/OpenJX8PShot docs/screenshots/preview.png 2.0 0
+./build/test_jx8p_sysex
+./build/test_jx8p_params
+./build/test_jx8p_standalone
+./build/OpenJX8PShot_artefacts/Release/OpenJX8PShot --demo --norom --test-ui
+./build/OpenJX8PShot_artefacts/Release/OpenJX8PShot --demo --norom --out docs/screenshots/preview.png
+./build/OpenJX8PShot_artefacts/Release/OpenJX8PShot --demo --norom --expanded --out docs/screenshots/pg800-programmer.png
 ```
 
 ## License
 
-Licensed under the [Mozilla Public License 2.0 (MPL-2.0)](LICENSE). Roland, JX-8P, PG-800, and M-16C are trademarks of Roland Corporation and are used solely for factual reference.
+Source code is licensed under the [Mozilla Public License 2.0 (MPL-2.0)](LICENSE). Embedded fonts under `fonts/` are licensed under the SIL Open Font License 1.1 (`fonts/OFL-*.txt`). Historical third-party `.syx` preset dumps under `presets/` are excluded from the MPL-2.0 grant (see [`presets/README.md`](presets/README.md)). Roland, JX-8P, PG-800, and M-16C are trademarks of Roland Corporation and are used solely for factual reference.

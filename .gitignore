@@ -1,6 +1,6 @@
 # Build artifacts
 build/
-build-tests/
+build-*/
 out/
 *.obj
 *.o
@@ -14,7 +14,8 @@ out/
 *.component
 *.app
 
-# Never commit copyrighted Roland ROM binaries or SysEx dumps!
+# Never commit copyrighted Roland ROM binaries or unvetted SysEx dumps!
+# Curated, verified open-web .syx banks under presets/ are explicitly allowed.
 *.bin
 *.rom
 *.ROM
@@ -23,6 +24,7 @@ out/
 *.zip
 *.syx
 *.SYX
+!presets/*.syx
 
 # IDE / OS
 .vs/
