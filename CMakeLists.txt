@@ -2,10 +2,7 @@
 cmake_minimum_required(VERSION 3.22)
 
 if(APPLE)
-    set(CMAKE_OSX_DEPLOYMENT_TARGET "10.13" CACHE STRING "")
-    if(NOT CMAKE_OSX_ARCHITECTURES)
-        set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "" FORCE)
-    endif()
+    set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "")
 endif()
 if(MSVC)
     set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
@@ -17,6 +14,10 @@ project(OpenJX8P VERSION ${PLUGIN_VERSION} LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
+include(OpenAMSuite)
+include(CTest)
 
 # Pure C++17 dual-CPU + analog hardware emulator core (zero JUCE dependency)
 set(JX8P_HW_SOURCES
@@ -40,7 +41,7 @@ if(OPENJX8P_BUILD_TESTS)
     target_link_libraries(jx8p_tests PRIVATE jx8p_core)
 endif()
 
-option(OPENJX8P_BUILD_PLUGIN "Build JUCE VST3 / Standalone plugin" OFF)
+option(OPENJX8P_BUILD_PLUGIN "Build JUCE VST3 / Standalone plugin" ON)
 if(OPENJX8P_BUILD_PLUGIN)
     set(OPENJX8P_JUCE_DIR "" CACHE PATH "Path to local JUCE 8 checkout (empty: FetchContent from GitHub)")
     if(OPENJX8P_JUCE_DIR)
@@ -73,7 +74,7 @@ if(OPENJX8P_BUILD_PLUGIN)
         NEEDS_MIDI_INPUT TRUE
         NEEDS_MIDI_OUTPUT TRUE
         IS_MIDI_EFFECT FALSE
-        EDITOR_WANTS_KEYBOARD_FOCUS TRUE
+        EDITOR_WANTS_KEYBOARD_FOCUS FALSE
         COPY_PLUGIN_AFTER_BUILD FALSE
         VST3_CATEGORIES Instrument Synth
         AU_MAIN_TYPE kAudioUnitType_MusicDevice
@@ -101,8 +102,14 @@ if(OPENJX8P_BUILD_PLUGIN)
         PRIVATE
             jx8p_core
             juce::juce_audio_utils
+            juce::juce_gui_extra
         PUBLIC
             juce::juce_recommended_config_flags)
+
+    openam_configure_audio_drivers(OpenJX8P)
+    openam_attach_low_latency_standalone(OpenJX8P "${CMAKE_CURRENT_SOURCE_DIR}/src/suite/LowLatencyStandaloneApp.cpp")
+    openam_add_clap_target(OpenJX8P "com.alanmarcero.openamjx8p" instrument synthesizer polyphonic stereo)
+    openam_sign_macos_bundles(OpenJX8P)
 
     option(OPENJX8P_SNAPSHOT "Build OpenJX8PShot headless screenshot & host verification tool" ON)
     if(OPENJX8P_SNAPSHOT)
@@ -120,6 +127,8 @@ if(OPENJX8P_BUILD_PLUGIN)
         target_link_libraries(OpenJX8PShot PRIVATE
             jx8p_core
             juce::juce_audio_utils
+            juce::juce_gui_extra
             juce::juce_recommended_config_flags)
+        add_test(NAME jx8p_ui_suite_checks COMMAND OpenJX8PShot --verify-ui)
     endif()
 endif()

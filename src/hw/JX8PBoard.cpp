@@ -57,8 +57,10 @@ void JX8PBoard::wireHardware() {
     );
     // MIDI OUT: CPU B UART TXD forwards MIDI messages emitted by CPU A after 0xF5
     cpuB_.setUartTxCallback([this](uint8_t byte) {
-        if (midiOutBuf_.size() < 4096)
-            midiOutBuf_.push_back(byte);
+        const size_t next = (midiOutHead_ + 1) & (kMidiOutCap - 1);
+        if (next == midiOutTail_) return;
+        midiOutRing_[midiOutHead_] = byte;
+        midiOutHead_ = next;
     });
 }
 
@@ -124,7 +126,8 @@ void JX8PBoard::reset(bool fastBoot, uint8_t holdCol0Mask) {
     vfd_.reset();
     analog_.reset();
     ledLatch_ = 0xFF;
-    midiOutBuf_.clear();
+    midiOutHead_ = 0;
+    midiOutTail_ = 0;
 
     switchCols_.fill(0xFF);
     switchCols_[0] = uint8_t(~holdCol0Mask);
@@ -175,7 +178,8 @@ void JX8PBoard::reset(bool fastBoot, uint8_t holdCol0Mask) {
         switchCols_[0] = 0xFF;
         stepBothCpus(250000);
 
-        midiOutBuf_.clear(); // Don't spam DAW with power-on SysEx dump
+        midiOutHead_ = 0;
+        midiOutTail_ = 0; // Don't spam DAW with power-on SysEx dump
     }
 }
 
@@ -437,10 +441,27 @@ void JX8PBoard::sendMidiProgramChange(int ch, int program) {
     sendMidiBytes(msg, 2);
 }
 
+bool JX8PBoard::popMidiOutByte(uint8_t& out) noexcept {
+    if (midiOutHead_ == midiOutTail_) return false;
+    out = midiOutRing_[midiOutTail_];
+    midiOutTail_ = (midiOutTail_ + 1) & (kMidiOutCap - 1);
+    return true;
+}
+
 std::vector<uint8_t> JX8PBoard::drainMidiOut() {
     std::vector<uint8_t> out;
-    out.swap(midiOutBuf_);
+    uint8_t b = 0;
+    while (popMidiOutByte(b)) out.push_back(b);
     return out;
+}
+
+void JX8PBoard::selectCartridgeSlot(int slot0to31) {
+    if (!hasRoms()) return;
+    cartridgeInserted_ = true;
+    const int slot = std::clamp(slot0to31, 0, 31);
+    const int ch = (workRam_[0x0773] >> 3) & 0x0F;
+    sendMidiProgramChange(ch, 32 + slot);
+    runMilliseconds(140.0);
 }
 
 // ---- Local 61-Key Keyboard ($8174 Keyscan Gate Array) ----
