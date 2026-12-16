@@ -96,6 +96,29 @@ static int runVerifyUi() {
     check(proc2.getExtendedSettings().rt.limiterMode == static_cast<int>(suite::SafetyLimiter::Mode::Brickwall),
           "v2 state restores ExtendedSettings (limiterMode)");
 
+    // 2b. lockMasterSection preserves master volume & limiter across setStateInformation()
+    {
+        auto lockExt = proc2.getExtendedSettings();
+        lockExt.rt.lockMasterSection = true;
+        lockExt.rt.masterVolumeDb = -5.0f;
+        lockExt.rt.limiterMode = static_cast<int>(suite::SafetyLimiter::Mode::SoftClip);
+        proc2.applyExtendedSettings(lockExt);
+        if (auto* mp = proc2.apvts.getParameter("master_volume"))
+            mp->setValueNotifyingHost(0.35f);
+        proc2.setStateInformation(stateV2.getData(), int(stateV2.getSize()));
+        const auto after = proc2.getExtendedSettings();
+        const float lockedVol = proc2.apvts.getParameter("master_volume") != nullptr
+                                    ? proc2.apvts.getParameter("master_volume")->getValue()
+                                    : 0.0f;
+        check(after.rt.lockMasterSection
+                  && std::abs(after.rt.masterVolumeDb - (-5.0f)) < 0.01f
+                  && after.rt.limiterMode == static_cast<int>(suite::SafetyLimiter::Mode::SoftClip)
+                  && std::abs(lockedVol - 0.35f) < 0.01f,
+              "lockMasterSection preserves master volume & limiter across setStateInformation()");
+        lockExt.rt.lockMasterSection = false;
+        proc2.applyExtendedSettings(lockExt);
+    }
+
     // 3. v1 backward compatibility (<PARAMS hwStateB64="...">)
     juce::XmlElement legacyXml("PARAMS");
     legacyXml.setAttribute("hwStateB64", "");
