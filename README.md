@@ -2,7 +2,7 @@
 
 Cross-platform JUCE 8 emulator of the **1985 Roland JX-8P** 6-voice dual-CPU programmable analog polyphonic synthesizer and **May 1985 Roland PG-800** hardware programmer, packaged as **VST3**, **AU** (macOS Universal), **LV2** (Linux), **CLAP**, and **Standalone**.
 
-- **Ready to play on cold boot (Zero ROMs required):** Ships with **632 verified open-web 1985 Roland JX-8P SysEx presets** driven directly through the real 6-voice `JX8PAnalog` silicon (`4x 8253` DCOs, `IR3R05` 4-pole OTA VCF/VCA, 4-step RC HPF, and `MN3009` + `MN3101` stereo BBD chorus) via the pure C++17 `JX8PStandaloneEngine`.
+- **Ready to play on cold boot (Zero ROMs required):** Ships with **664 verified Roland JX-8P SysEx presets** (**`Alan M Bank A`** — 32 curated JP-08 patches by Alan Marcero — plus 632 open-web 1985 presets) driven directly through the real 6-voice `JX8PAnalog` silicon (`4x 8253` DCOs, `IR3R05` 4-pole OTA VCF/VCA, 4-step RC HPF, and `MN3009` + `MN3101` stereo BBD chorus) via the pure C++17 `JX8PStandaloneEngine`.
 - **Optional BYOR Dual-CPU Hardware Emulation:** Load your own legally dumped Roland JX-8P v2.1 EPROMs (`jx8p21a.rom` + `jx8-21b.rom`) to boot both original microcontrollers (`Hitachi HD6303R` CPU A + `Intel 8031` CPU B) in lockstep at 1.0 MHz.
 
 *Unofficial preservation project: not made, endorsed, or supported by Roland Corporation.*
@@ -17,12 +17,13 @@ Click **PG-800** in the top studio bar to expand the authentic 46-control **Rola
 
 ![OpenAM-JX8P expanded May 1985 Roland PG-800 programmer](docs/screenshots/pg800-programmer.png)
 
-## Pre-Bundled Open-Web 1985 JX-8P Presets (632 Tones, Zero EPROMs)
+## Pre-Bundled JX-8P Presets (664 Tones, Zero EPROMs)
 
 All bundled `.syx` banks live under [`presets/`](presets/) with SHA-256 verification, strict `< 0x80` MIDI legality checks, unused padding byte sanitization, and deduplication documented in [`docs/SYSEX.md`](docs/SYSEX.md) and [`presets/README.md`](presets/README.md).
 
 | Bank | Tones | Highlights |
 |---|---|---|
+| **Alan M Bank A** | 32 | Featured bank authored by Alan Marcero — 32 curated JP-08 patches (`BA`, `PL`, `LD`, `SY`, `PD`, `FX`) |
 | **Factory Preset A** (`P 1-32`) | 32 | Authentic 1985 ROM Bank A (`P01 Piano 1`, `P17 Soundtrack`, `P26 Poly Brass`...) |
 | **Factory Preset B** (`..P 1-32`) | 32 | Authentic 1985 ROM Bank B (`Piano 4`, `Strings 1`, `Choir`, `Vibes`, `JX-Jet`...) |
 | **Factory Internal** (`I 1-32`) | 32 | Authentic 1985 Factory Internal RAM (`POLYBRASS2`..`OPEN WIDE`) |

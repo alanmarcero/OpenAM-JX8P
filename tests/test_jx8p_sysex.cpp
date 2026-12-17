@@ -2,6 +2,7 @@
 #include "hw/JX8PSysex.h"
 #include <cstdio>
 #include <fstream>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -32,12 +33,13 @@ int main() {
         const char* filename;
         size_t expectedCount;
     };
-    const BankExpect kBanks[5] = {
+    const BankExpect kBanks[6] = {
         { "jx8p_factory_preset_a.syx", 32 },
         { "jx8p_factory_preset_b.syx", 32 },
         { "jx8p_factory_internal.syx", 32 },
         { "jx8p_mschreier_collection.syx", 195 },
-        { "jx8p_rcl9_vintage_collection.syx", 341 }
+        { "jx8p_rcl9_vintage_collection.syx", 341 },
+        { "Alan_M_JX8P_Bank_A.syx", 32 }
     };
 
     size_t totalTones = 0;
@@ -64,8 +66,8 @@ int main() {
         }
         totalTones += parsed.tones.size();
     }
-    check(totalTones == 632, "Total bundled open-web presets == 632");
-    check(allRoundTripExact, "All 632 bundled presets round-trip 67-byte APR bit-identically");
+    check(totalTones == 664, "Total bundled presets == 664");
+    check(allRoundTripExact, "All 664 bundled presets round-trip 67-byte APR bit-identically");
     check(JX8PSysex::toneNameString(soundtrackTone).find("Sound") != std::string::npos
               || JX8PSysex::toneNameString(soundtrackTone).find("SOUND") != std::string::npos,
           "Factory Preset A slot 17 is Soundtrack");
@@ -80,6 +82,23 @@ int main() {
     const auto reparsedBank = JX8PSysex::parseBuffer(exportedBank.data(), exportedBank.size(), true);
     check(reparsedBank.tones.size() == 32 && reparsedBank.toneSlots.size() == 32 && reparsedBank.toneSlots[16] == 16,
           "Re-parsed 32-patch bank recovers all 32 tones and PGR slot numbers");
+
+    // Alan M Bank A: exact 2,496 B, 0 sanitized unused bytes, sequential PGR slots 0..31, 32/32 unique synth tones
+    const auto alanBytes = readFileBytes(dir + "/Alan_M_JX8P_Bank_A.syx");
+    const auto alanParsed = JX8PSysex::parseBuffer(alanBytes.data(), alanBytes.size(), true);
+    bool alanSlotsSequential = (alanParsed.tones.size() == 32 && alanParsed.toneSlots.size() == 32);
+    std::set<uint64_t> alanSynthHashes;
+    for (size_t idx = 0; idx < alanParsed.tones.size(); ++idx) {
+        if (idx >= alanParsed.toneSlots.size() || alanParsed.toneSlots[idx] != int(idx)) alanSlotsSequential = false;
+        alanSynthHashes.insert(JX8PSysex::toneSynthHash64(alanParsed.tones[idx]));
+    }
+    check(alanBytes.size() == JX8PSysex::kBank32Size && alanParsed.rejectedCount == 0
+              && alanParsed.sanitizedUnusedCount == 0 && alanSlotsSequential,
+          "Alan M Bank A is exact 2,496 B with 32 clean tones and sequential PGR slots 0..31");
+    check(alanSynthHashes.size() == 32
+              && JX8PSysex::toneNameString(alanParsed.tones.front()) == "BA JP08 02"
+              && JX8PSysex::toneNameString(alanParsed.tones.back()) == "FX JP08 28",
+          "Alan M Bank A contains 32/32 unique synth tones with expected boundary names");
 
     // Multi-frame L2 IPR before L1 APR (TOUCHSNC.SYX pattern)
     std::vector<uint8_t> multiFrame;

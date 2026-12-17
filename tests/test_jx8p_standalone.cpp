@@ -42,12 +42,13 @@ float renderPeakAndVerifyFinite(JX8PStandaloneEngine& eng, int samples, bool& al
 int main() {
     std::printf("=== test_jx8p_standalone ===\n");
     const std::string dir(JX8P_PRESETS_DIR);
-    const char* kFiles[5] = {
+    const char* kFiles[6] = {
         "jx8p_factory_preset_a.syx",
         "jx8p_factory_preset_b.syx",
         "jx8p_factory_internal.syx",
         "jx8p_mschreier_collection.syx",
-        "jx8p_rcl9_vintage_collection.syx"
+        "jx8p_rcl9_vintage_collection.syx",
+        "Alan_M_JX8P_Bank_A.syx"
     };
 
     std::vector<Tone59> allTones;
@@ -56,9 +57,9 @@ int main() {
         const auto parsed = JX8PSysex::parseBuffer(bytes.data(), bytes.size(), true);
         allTones.insert(allTones.end(), parsed.tones.begin(), parsed.tones.end());
     }
-    check(allTones.size() == 632, "Loaded all 632 bundled open-web presets for silicon sweep");
+    check(allTones.size() == 664, "Loaded all 664 bundled presets for silicon sweep");
 
-    // 1) Sweep ALL 632 presets across 44.1 / 48 / 96 kHz: zero NaN/Inf, peak <= 1.0f, audible sound!
+    // 1) Sweep ALL 664 presets across 44.1 / 48 / 96 kHz: zero NaN/Inf, peak <= 1.0f, audible sound!
     JX8PStandaloneEngine eng;
     bool allFinite = true;
     float maxPeak = 0.0f;
@@ -75,9 +76,9 @@ int main() {
         maxPeak = std::max(maxPeak, pk);
         if (pk > 0.005f) ++audibleCount;
     }
-    check(allFinite, "Zero NaNs/Infs across all 632 tones at 44.1 / 48 / 96 kHz");
-    check(maxPeak <= 1.0001f, "Peak output bounded <= 0.0 dBFS across all 632 tones");
-    check(audibleCount >= 600, "Overwhelming majority (>= 600/632) of tones produce audible output");
+    check(allFinite, "Zero NaNs/Infs across all 664 tones at 44.1 / 48 / 96 kHz");
+    check(maxPeak <= 1.0001f, "Peak output bounded <= 0.0 dBFS across all 664 tones");
+    check(audibleCount >= 600, "Overwhelming majority (>= 600/664) of tones produce audible output");
 
     // 2) Authentic 16-char VFD readout for Factory Preset A slot 17 ("  P17 SOUNDTRACK")
     eng.setSampleRate(48000.0);

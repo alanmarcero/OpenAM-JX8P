@@ -225,7 +225,7 @@ public:
     JX8PUiSnapshot getUiSnapshot() const;
     suite::HardwareRomInfo buildHardwareRomInfo() const;
 
-    // Preset / Bank navigation across all 632+ bundled & user presets
+    // Preset / Bank navigation across all 664+ bundled & user presets
     const std::vector<BundledPresetBank>& bundledBanks() const noexcept { return bundledBanks_; }
     bool selectBankAndSlot(const juce::String& bankId, int slotIdx);
     void stepPatch(int delta);

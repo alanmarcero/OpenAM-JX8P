@@ -100,7 +100,7 @@ if(OPENJX8P_BUILD_PLUGIN)
     )
     set_target_properties(Jx8pFontData PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
-    # Embedded open-web 1985 Roland JX-8P SysEx preset banks (632 tones; strictly ZERO EPROM binaries)
+    # Embedded Roland JX-8P SysEx preset banks (664 tones: 632 open-web + 32 Alan M Bank A; strictly ZERO EPROM binaries)
     juce_add_binary_data(Jx8pPresetData
         HEADER_NAME "Jx8pPresetData.h"
         NAMESPACE Jx8pPresetData
@@ -110,6 +110,7 @@ if(OPENJX8P_BUILD_PLUGIN)
             presets/jx8p_factory_internal.syx
             presets/jx8p_mschreier_collection.syx
             presets/jx8p_rcl9_vintage_collection.syx
+            presets/Alan_M_JX8P_Bank_A.syx
     )
     set_target_properties(Jx8pPresetData PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
