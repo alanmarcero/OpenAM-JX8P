@@ -126,7 +126,7 @@ void JX8PAnalog::write8253(int chip, uint8_t reg, uint8_t val) {
     const uint8_t r = reg & 0x03;
     if (r == 3) {
         const int ch = (val >> 6) & 0x03;
-        if (ch < 3) {
+        if (ch < 3 && (val & 0x30u) != 0u) {
             pit_[chip][ch].mode = val;
             pit_[chip][ch].expectMsb = false;
         }
@@ -408,7 +408,20 @@ void JX8PAnalog::renderSample(float& outL, float& outR) {
         if (syncOn && wf2 != Wave::Noise) {
             if (synced) {
                 const double dBefore = 1.0 - wrapFrac;
-                double prePh = prevPhase2 + dBefore * dt2;
+                const double prePhRaw = prevPhase2 + dBefore * dt2;
+                double prePh = prePhRaw;
+                if (wf2 == Wave::Square || wf2 == Wave::Pulse) {
+                    const double pw = (wf2 == Wave::Square) ? 0.5 : 0.20;
+                    const float fallJump = (wf2 == Wave::Square) ? -1.84f : -1.70f;
+                    if (dt2 > 1e-12 && prevPhase2 < pw && prePhRaw >= pw) {
+                        const double tFall = (pw - prevPhase2) / dt2;
+                        syncCorr -= 0.5f * fallJump * float(tFall * tFall);
+                    }
+                    if (dt2 > 1e-12 && prePhRaw >= 1.0 + pw) {
+                        const double tFall2 = (1.0 + pw - prevPhase2) / dt2;
+                        syncCorr -= 0.5f * fallJump * float(tFall2 * tFall2);
+                    }
+                }
                 if (prePh >= 1.0) {
                     if (dt2 > 1e-12 && prevPhase2 < 1.0) {
                         const double tWrap = (1.0 - prevPhase2) / dt2;

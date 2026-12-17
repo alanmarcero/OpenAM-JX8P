@@ -199,6 +199,16 @@ int main(int argc, char** argv) {
         mcu.PSW = 0x80; mcu.step(); const bool p3 = (mcu.PC == 6);
         mcu.PSW = 0x00; mcu.step(); const bool p4 = (mcu.PC == 8);
         check(p1 && p2 && p3 && p4, "Intel8031 ORL/ANL C, bit always consumes operand byte");
+
+        // Regression: Intel 8253 counter-latch command (rw=0) must not overwrite rwMode
+        jx8p::JX8PAnalog pit;
+        pit.write8253(0, 3, 0x14); // ch0, rw=1 (LSB only), mode 2
+        pit.write8253(0, 0, 100);
+        const uint32_t d1 = pit.getPitDivider(0, 0);
+        pit.write8253(0, 3, 0x00); // counter latch (rw=0)
+        pit.write8253(0, 0, 200);
+        const uint32_t d2 = pit.getPitDivider(0, 0);
+        check(d1 == 100 && d2 == 200, "8253 counter-latch command preserves rwMode");
     }
 
     std::printf("=== Result: %d failure(s) ===\n", gFails);

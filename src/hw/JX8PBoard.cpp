@@ -140,6 +140,8 @@ void JX8PBoard::reset(bool fastBoot, uint8_t holdCol0Mask) {
     pg800DataBit_ = true;
 
     cpuCycleAccum_ = 0.0;
+    cpuADebt_ = 0;
+    cpuBDebt_ = 0;
     irq1CycleCounter_ = 0;
 
     cpuA_.reset();
@@ -190,8 +192,8 @@ void JX8PBoard::updateSwitchCol7() {
 }
 
 void JX8PBoard::stepBothCpus(int cycles) {
-    int remA = cycles;
-    int remB = cycles;
+    int remA = cycles + cpuADebt_;
+    int remB = cycles + cpuBDebt_;
     while (remA > 0 || remB > 0) {
         const int slice = std::min(64, std::max(remA, remB));
         int doneA = 0;
@@ -212,6 +214,8 @@ void JX8PBoard::stepBothCpus(int cycles) {
             remB -= c;
         }
     }
+    cpuADebt_ = remA;
+    cpuBDebt_ = remB;
 }
 
 void JX8PBoard::runMilliseconds(double ms) {
