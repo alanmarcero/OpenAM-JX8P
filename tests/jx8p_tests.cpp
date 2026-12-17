@@ -188,6 +188,17 @@ int main(int argc, char** argv) {
         }
         std::printf("  IR3R05 @ ~8kHz kRes=3.03 tailPeak=%.6f\n", tailPk);
         check(std::isfinite(tailPk) && tailPk < 0.005f, "IR3R05 must not prematurely self-oscillate at kRes=3.03 @ 8 kHz");
+
+        // Regression: Intel8031 ORL/ANL C, bit must always fetch operand byte (no C++ short-circuit)
+        uint8_t scRom[8] = { 0x72, 0x00, 0x82, 0x00, 0xA0, 0x00, 0xB0, 0x00 };
+        jx8p::Intel8031 mcu;
+        mcu.loadRom(scRom, sizeof(scRom));
+        mcu.reset();
+        mcu.PC = 0; mcu.PSW = 0x80; mcu.step(); const bool p1 = (mcu.PC == 2);
+        mcu.PSW = 0x00; mcu.step(); const bool p2 = (mcu.PC == 4);
+        mcu.PSW = 0x80; mcu.step(); const bool p3 = (mcu.PC == 6);
+        mcu.PSW = 0x00; mcu.step(); const bool p4 = (mcu.PC == 8);
+        check(p1 && p2 && p3 && p4, "Intel8031 ORL/ANL C, bit always consumes operand byte");
     }
 
     std::printf("=== Result: %d failure(s) ===\n", gFails);
