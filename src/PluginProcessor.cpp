@@ -258,6 +258,13 @@ void OpenJX8PProcessor::prepareToPlay(double sampleRate, int) {
     setLatencySamples(safetyLimiter_.latencySamples());
 }
 
+void OpenJX8PProcessor::reset() {
+    std::lock_guard<std::mutex> lock(boardMutex_);
+    sendPanicLocked();
+    safetyLimiter_.reset();
+    midiOutFramer_.reset();
+}
+
 void OpenJX8PProcessor::enqueueCmd(const UiCmd& cmd) noexcept {
     (void)uiCmdFifo_.push(cmd);
 }

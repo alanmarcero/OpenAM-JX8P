@@ -376,8 +376,8 @@ int Intel8031::step() {
         case 0x46: case 0x47: ACC |= iram[getR(op & 1) & 0x7F]; updateParity(); break;
         case 0x48: case 0x49: case 0x4A: case 0x4B:
         case 0x4C: case 0x4D: case 0x4E: case 0x4F: ACC |= getR(op & 7); updateParity(); break;
-        case 0x72: setCY(getCY() || readBit(fetch())); cyc = 2; break; // ORL C, bit
-        case 0xA0: setCY(getCY() || !readBit(fetch())); cyc = 2; break; // ORL C, /bit
+        case 0x72: { bool b = readBit(fetch()); setCY(getCY() || b); cyc = 2; break; } // ORL C, bit
+        case 0xA0: { bool b = readBit(fetch()); setCY(getCY() || !b); cyc = 2; break; } // ORL C, /bit
 
         // ANL
         case 0x52: { uint8_t a = fetch(); writeDirect(a, readDirect(a, true) & ACC); break; }
@@ -387,8 +387,8 @@ int Intel8031::step() {
         case 0x56: case 0x57: ACC &= iram[getR(op & 1) & 0x7F]; updateParity(); break;
         case 0x58: case 0x59: case 0x5A: case 0x5B:
         case 0x5C: case 0x5D: case 0x5E: case 0x5F: ACC &= getR(op & 7); updateParity(); break;
-        case 0x82: setCY(getCY() && readBit(fetch())); cyc = 2; break; // ANL C, bit
-        case 0xB0: setCY(getCY() && !readBit(fetch())); cyc = 2; break; // ANL C, /bit
+        case 0x82: { bool b = readBit(fetch()); setCY(getCY() && b); cyc = 2; break; } // ANL C, bit
+        case 0xB0: { bool b = readBit(fetch()); setCY(getCY() && !b); cyc = 2; break; } // ANL C, /bit
 
         // XRL
         case 0x62: { uint8_t a = fetch(); writeDirect(a, readDirect(a, true) ^ ACC); break; }
