@@ -103,6 +103,10 @@ private:
         // Subtle per-voice analog component spread
         float cutoffTrim = 1.0f;
         float gainTrim   = 1.0f;
+
+        // Cached IR3R05 TPT gain G (invalidated when vcfSm changes or sampleRate updates)
+        float cachedVcfSm = -1.0f;
+        float cachedG     = 0.0f;
     };
 
     double sampleRate_ = 48000.0;
