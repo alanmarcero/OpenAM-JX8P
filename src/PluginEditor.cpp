@@ -70,7 +70,7 @@ OpenJX8PEditor::OpenJX8PEditor(OpenJX8PProcessor& processor)
         stage_.addAndMakeVisible(b);
     };
 
-    bankBox_.setTooltip("Select Preset Bank (632 pre-bundled open-web 1985 JX-8P presets + User)");
+    bankBox_.setTooltip("Select Preset Bank (664 pre-bundled JX-8P presets + User)");
     bankBox_.setWantsKeyboardFocus(false);
     bankBox_.onChange = [this]() {
         const int idx = bankBox_.getSelectedId() - 1;
@@ -777,7 +777,7 @@ void OpenJX8PEditor::paintTopBar(juce::Graphics& g) const {
     g.setFont(look_.displayBold(13.5f).withExtraKerningFactor(0.03f));
     g.drawText("OpenAM-JX8P", 21, 0, 96, kTopBarH, juce::Justification::centredLeft, false);
 
-    // Engine Status Pill (Standalone 632 Presets vs v2.1 Dual-CPU)
+    // Engine Status Pill (Standalone 664 Presets vs v2.1 Dual-CPU)
     const auto sp = statusPillRect_.toFloat();
     g.setColour(lastSnap_.romLoaded ? juce::Colour(0xff14392b) : juce::Colour(0xff23211e));
     g.fillRoundedRectangle(sp, 3.0f);
@@ -785,7 +785,7 @@ void OpenJX8PEditor::paintTopBar(juce::Graphics& g) const {
     g.drawRoundedRectangle(sp, 3.0f, 0.9f);
     g.setColour(lastSnap_.romLoaded ? Palette::kVfdCore : Palette::kSilverInk);
     g.setFont(look_.monoMedium(9.5f));
-    g.drawText(lastSnap_.romLoaded ? "v2.1 DUAL-CPU" : "STANDALONE 632", sp, juce::Justification::centred, false);
+    g.drawText(lastSnap_.romLoaded ? "v2.1 DUAL-CPU" : "STANDALONE 664", sp, juce::Justification::centred, false);
 
     // Compact stereo L/R output meter
     const auto mr = topMeterRect_.toFloat();

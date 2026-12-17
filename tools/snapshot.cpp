@@ -146,14 +146,14 @@ int runComprehensiveTests() {
                   && proc.apvts.getParameter("master_tune") != nullptr,
               "Level 2 & performance params exist in APVTS");
 
-        // 2) Cold-boot VFD shows "  P17 SOUNDTRACK" (ignoring case) and all 632 presets loaded
+        // 2) Cold-boot VFD shows "  P17 SOUNDTRACK" (ignoring case) and all 664 presets loaded
         const auto bootSnap = proc.getUiSnapshot();
         const juce::String bootVfd(bootSnap.vfdChars, 16);
         check(bootVfd.startsWith("  P17 ") && bootVfd.toUpperCase().contains("SOUNDTRACK"),
               "Cold-boot VFD displays '  P17 SOUNDTRACK'");
         int totalPresets = 0;
         for (const auto& bb : proc.bundledBanks()) totalPresets += int(bb.tones.size());
-        check(totalPresets == 632, "All 632 open-web presets pre-bundled via Jx8pPresetData");
+        check(totalPresets == 664, "All 664 presets pre-bundled via Jx8pPresetData");
 
         // 3) Bug #1: importNvramBackup() completes cleanly without deadlocking boardMutex_
         const auto nvramFile = tmpRoot.getChildFile("test_nvram.bin");
@@ -245,6 +245,21 @@ int runComprehensiveTests() {
 
             check(proc.saveCurrentPatchToUserBank("TestBrass", "Brass", "user_default"),
                   "saveCurrentPatchToUserBank saves patch & stores category metadata cleanly");
+
+            const auto& banksAfterSave = proc.patchManager().banks();
+            check(!banksAfterSave.empty()
+                      && banksAfterSave.front().id == "alan_m_bank_a"
+                      && banksAfterSave.front().name == "Alan M Bank A"
+                      && banksAfterSave.front().kind == suite::BankKind::Factory
+                      && banksAfterSave.front().readOnly
+                      && banksAfterSave.front().patches.size() == 32,
+                  "Alan M Bank A is featured first, read-only, 32 patches, and survives rescan");
+            const bool loadedAlan = proc.selectBankAndSlot("alan_m_bank_a", 0);
+            const auto alanSnap = proc.getUiSnapshot();
+            check(loadedAlan && alanSnap.activeBankId == "alan_m_bank_a"
+                      && alanSnap.activeBankName == "Alan M Bank A"
+                      && alanSnap.activeProgramName == "BA JP08 02",
+                  "selectBankAndSlot loads Alan M Bank A slot 1 cleanly");
         }
 
         // 8) Bug #12: Strict 3-item Right-click / Alt-click menu contract (ZERO extra items!)

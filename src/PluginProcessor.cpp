@@ -10,6 +10,8 @@
 
 namespace {
 
+constexpr const char* kAlanMBankId = "alan_m_bank_a";
+
 template <size_t N>
 void copyCString(char (&dst)[N], const char* src) noexcept {
     if (src == nullptr) {
@@ -160,6 +162,8 @@ void OpenJX8PProcessor::loadBundledPresetBanks() {
             Jx8pPresetData::jx8p_mschreier_collection_syx, Jx8pPresetData::jx8p_mschreier_collection_syxSize);
     loadOne("rcl9", "RCL9 Vintage", suite::BankKind::Factory,
             Jx8pPresetData::jx8p_rcl9_vintage_collection_syx, Jx8pPresetData::jx8p_rcl9_vintage_collection_syxSize);
+    loadOne(kAlanMBankId, "Alan M Bank A", suite::BankKind::Factory,
+            Jx8pPresetData::Alan_M_JX8P_Bank_A_syx, Jx8pPresetData::Alan_M_JX8P_Bank_A_syxSize);
 
     // Seed Internal SRAM (I 1..32) from Factory Internal and M-16C Cartridge (C 1..32) from Marc Schreier.
     const auto initTone = jx8p::JX8PSysex::makeInitTone();
@@ -1813,7 +1817,7 @@ void OpenJX8PProcessor::triggerAuditionChord(bool down) {
 void OpenJX8PProcessor::triggerVersionBanner() {
     std::lock_guard<std::mutex> lock(boardMutex_);
     if (!board_.hasRoms()) {
-        setToastLocked("OpenAM-JX8P v2.0.0 Standalone Silicon (632 Presets Ready)", 3.0);
+        setToastLocked("OpenAM-JX8P v2.0.0 Standalone Silicon (664 Presets Ready)", 3.0);
         refreshSnapshotLocked();
         return;
     }
@@ -2110,8 +2114,15 @@ void OpenJX8PProcessor::rebuildPatchManagerBanks() {
         banks.push_back(std::move(br));
     };
 
-    for (const auto& bb : bundledBanks_) {
+    auto addBundled = [&](const BundledPresetBank& bb) {
         addToneListBank(bb.id, bb.name, bb.kind, bb.id != "internal", bb.tones);
+    };
+    // Feature Alan M Bank A first while keeping bundledBanks_[0..3] indices fixed for hardware/boot lookups.
+    for (const auto& bb : bundledBanks_) {
+        if (bb.id == kAlanMBankId) addBundled(bb);
+    }
+    for (const auto& bb : bundledBanks_) {
+        if (bb.id != kAlanMBankId) addBundled(bb);
     }
 
     // Virtual M-16C Cartridge bank (32 slots)
