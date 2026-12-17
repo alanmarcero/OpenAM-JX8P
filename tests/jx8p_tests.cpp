@@ -156,6 +156,40 @@ int main(int argc, char** argv) {
     check(board.cpuA().trapCount == 0 && board.cpuB().illegalCount == 0,
           "Zero CPU traps or illegal opcodes across entire test run");
 
+    // 10. DSP regressions: 8253 PIT reload 0 -> 65536, IR3R05 high-cutoff ZDF stability (1-G factor)
+    {
+        jx8p::JX8PAnalog an;
+        an.setSampleRate(44100.0);
+        an.write8253(0, 3, 0x36); // ch0, LSB+MSB
+        an.write8253(0, 0, 0x00);
+        an.write8253(0, 0, 0x00);
+        check(an.getPitDivider(0, 0) == 65536u, "8253 PIT reload 0x0000 decodes to divisor 65536");
+
+        // Set high cutoff (~8 kHz) and sub-oscillation resonance (kRes ~ 3.0 < 4.0) with zero osc input
+        an.reset();
+        an.setSampleRate(44100.0);
+        auto setSh = [&](uint8_t ch, uint16_t val12) {
+            an.writeMuxSelect(ch);
+            an.writeDac12(uint8_t((val12 & 0x0F) << 4), uint8_t(val12 >> 4));
+            an.writeShStrobe(true);
+            an.writeShStrobe(false);
+        };
+        setSh(0xD6, 0);    // mix1 = 0
+        setSh(0xD0, 0);    // voice 0 mix2 = 0
+        setSh(0xD8, 3600); // voice 0 vcf ~8 kHz
+        setSh(0xD7, 3600); // res -> kRes = (3600/4095)^2 * 3.92 = 3.03 < 4.0
+        setSh(0xE0, 4095); // voice 0 vca = full
+        setSh(0xE6, 4095); // master = full
+        setSh(0xE7, 0);    // vcaLvl = full
+        float l = 0, r = 0, tailPk = 0;
+        for (int i = 0; i < 16000; ++i) {
+            an.renderSample(l, r);
+            if (i >= 8000) tailPk = std::max(tailPk, std::max(std::abs(l), std::abs(r)));
+        }
+        std::printf("  IR3R05 @ ~8kHz kRes=3.03 tailPeak=%.6f\n", tailPk);
+        check(std::isfinite(tailPk) && tailPk < 0.005f, "IR3R05 must not prematurely self-oscillate at kRes=3.03 @ 8 kHz");
+    }
+
     std::printf("=== Result: %d failure(s) ===\n", gFails);
     return gFails == 0 ? 0 : 1;
 }
