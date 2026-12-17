@@ -64,7 +64,7 @@ public:
 
     // ---- Hardware inspection / telemetry ----
     uint16_t getShChannel(uint8_t p1Chan) const { return sh_[p1Chan]; }
-    uint16_t getPitDivider(int voice, int dco) const;
+    uint32_t getPitDivider(int voice, int dco) const;
     float    getVoiceFreqHz(int voice, int dco) const;
     Wave     getDcoWave(int dco) const;
     XMod     getXModMode() const;
@@ -78,7 +78,7 @@ public:
 private:
     struct PitChannel {
         uint8_t  mode = 0x36;
-        uint16_t latch = 3805;
+        uint32_t latch = 3805; // 8253 reload 0 represents 65536
         uint8_t  lsbTemp = 0;
         bool     expectMsb = false;
     };
@@ -146,6 +146,7 @@ private:
     float chorusWetAlpha_ = 0.0014f;
     float bbdAlpha_ = 0.75f;
     float dcR_ = 0.9987f;
+    float noiseSrScale_ = 1.0f;
     float hpfAlpha_[4]{ 0.0f, 0.990f, 0.971f, 0.914f };
 
     void updateCoefficients() noexcept;
@@ -160,7 +161,9 @@ private:
     int   scopeWritePos_ = 0;
 
     static float polyBlep(double t, double dt);
-    float renderOsc(double phase, double dt, Wave wf, uint32_t& lfsr);
+    static float renderOscRaw(double phase, Wave wf) noexcept;
+    float renderOsc(double phase, double dt, Wave wf, uint32_t& lfsr,
+                    bool skipZeroPostBlep = false, double maxLookaheadDt = 1.0);
 };
 
 } // namespace jx8p

@@ -12,13 +12,18 @@ JX8PAnalog::JX8PAnalog() {
     reset();
 }
 
+static inline float flushDenormal(float x) noexcept {
+    return (std::abs(x) < 1.0e-24f) ? 0.0f : x;
+}
+
 void JX8PAnalog::updateCoefficients() noexcept {
     const double sr = std::clamp(sampleRate_, 8000.0, 384000.0);
     const double invSr = 1.0 / sr;
     shAlpha_ = float(1.0 - std::exp(-1.0 / (0.0008 * sr)));
     chorusWetAlpha_ = float(1.0 - std::exp(-1.0 / (0.015 * sr)));
     bbdAlpha_ = float(1.0 - std::exp(-2.0 * kPi * 10500.0 * invSr));
-    dcR_ = float(1.0 - (2.0 * kPi * 10.0 * invSr));
+    dcR_ = float(std::exp(-2.0 * kPi * 10.0 * invSr));
+    noiseSrScale_ = float(std::sqrt(sr / 44100.0));
 
     // Verified May 1985 Service Manual p. 28 IC50/IC58 RC HPF: 47 kOhm with 0.047 / 0.015 / 0.0047 uF
     static constexpr double kHpfHz[4] = { 0.0, 72.1, 225.8, 720.5 };
@@ -128,14 +133,23 @@ void JX8PAnalog::write8253(int chip, uint8_t reg, uint8_t val) {
         return;
     }
     auto& c = pit_[chip][r];
-    if (!c.expectMsb) {
-        c.lsbTemp = val;
-        c.expectMsb = true;
-        return;
+    const uint8_t rw = (c.mode >> 4) & 0x03;
+    uint32_t div = 0;
+    if (rw == 1) {
+        div = (val == 0) ? 65536u : uint32_t(val);
+    } else if (rw == 2) {
+        div = (val == 0) ? 65536u : (uint32_t(val) << 8);
+    } else {
+        if (!c.expectMsb) {
+            c.lsbTemp = val;
+            c.expectMsb = true;
+            return;
+        }
+        const uint16_t raw16 = uint16_t((uint16_t(val) << 8) | c.lsbTemp);
+        div = (raw16 == 0) ? 65536u : uint32_t(raw16);
+        c.expectMsb = false;
     }
-    const uint16_t div = uint16_t((uint16_t(val) << 8) | c.lsbTemp);
     if (div >= 2) c.latch = div;
-    c.expectMsb = false;
 }
 
 uint8_t JX8PAnalog::read8253(int chip, uint8_t reg) const {
@@ -160,7 +174,7 @@ void JX8PAnalog::writeShStrobe(bool sampleEnable) {
     if (shSample_) sh_[muxSel_] = lastDac12_;
 }
 
-uint16_t JX8PAnalog::getPitDivider(int voice, int dco) const {
+uint32_t JX8PAnalog::getPitDivider(int voice, int dco) const {
     if (voice < 0 || voice >= 6) return 3805;
     const int chip = (dco == 0 ? 0 : 2) + (voice >= 3 ? 1 : 0);
     const int ch   = voice % 3;
@@ -178,7 +192,7 @@ static double portAOctaveDivisor(uint8_t nibble) {
 }
 
 float JX8PAnalog::getVoiceFreqHz(int voice, int dco) const {
-    const uint16_t div = getPitDivider(voice, dco);
+    const uint32_t div = getPitDivider(voice, dco);
     if (div < 2) return 0.0f;
     double clk = kDcoMasterClockHz;
     const uint8_t rangeNib = (dco == 0) ? (i8155PortA_ & 0x0F) : ((i8155PortA_ >> 4) & 0x0F);
@@ -237,6 +251,7 @@ JX8PAnalog::VoiceTelemetry JX8PAnalog::getVoiceTelemetry(int voice) const {
 }
 
 void JX8PAnalog::copyScopeSamples(float* dst, int count) const {
+    if (!dst || count <= 0) return;
     const int n = std::min(count, kScopeSize);
     const int start = (scopeWritePos_ - n + kScopeSize) % kScopeSize;
     for (int i = 0; i < n; ++i) {
@@ -257,32 +272,54 @@ float JX8PAnalog::polyBlep(double t, double dt) {
     return 0.0f;
 }
 
-float JX8PAnalog::renderOsc(double phase, double dt, Wave wf, uint32_t& lfsr) {
+float JX8PAnalog::renderOscRaw(double phase, Wave wf) noexcept {
+    switch (wf) {
+        case Wave::Saw:    return float(2.0 * phase - 1.0);
+        case Wave::Square: return (phase < 0.5) ? 0.92f : -0.92f;
+        case Wave::Pulse:  return ((phase < 0.20 ? 1.0f : -1.0f) + 0.60f) * 0.85f;
+        case Wave::Noise:  return 0.0f;
+    }
+    return 0.0f;
+}
+
+float JX8PAnalog::renderOsc(double phase, double dt, Wave wf, uint32_t& lfsr,
+                            bool skipZeroPostBlep, double maxLookaheadDt) {
+    auto edgeBlep = [&](double edge) noexcept -> float {
+        if (dt <= 1e-12) return 0.0f;
+        double t = phase - edge;
+        if (t < 0.0) t += 1.0;
+        if (t < dt) {
+            if (skipZeroPostBlep && edge == 0.0) return 0.0f;
+            const double x = t / dt;
+            return float(x + x - x * x - 1.0);
+        }
+        if (t > 1.0 - dt) {
+            const double ahead = (1.0 - t) / dt;
+            if (ahead > maxLookaheadDt) return 0.0f;
+            const double x = -ahead;
+            return float(x * x + x + x + 1.0);
+        }
+        return 0.0f;
+    };
     switch (wf) {
         case Wave::Saw:
-            return float(2.0 * phase - 1.0) - polyBlep(phase, dt);
+            return float(2.0 * phase - 1.0) - edgeBlep(0.0);
         case Wave::Square: {
             float s = (phase < 0.5) ? 1.0f : -1.0f;
-            s += polyBlep(phase, dt);
-            double p2 = phase + 0.5;
-            if (p2 >= 1.0) p2 -= 1.0;
-            s -= polyBlep(p2, dt);
+            s += edgeBlep(0.0) - edgeBlep(0.5);
             return s * 0.92f;
         }
         case Wave::Pulse: {
             constexpr double kPw = 0.20;
             float s = (phase < kPw) ? 1.0f : -1.0f;
-            s += polyBlep(phase, dt);
-            double p2 = phase + (1.0 - kPw);
-            if (p2 >= 1.0) p2 -= 1.0;
-            s -= polyBlep(p2, dt);
+            s += edgeBlep(0.0) - edgeBlep(kPw);
             return (s + float(1.0 - 2.0 * kPw)) * 0.85f;
         }
         case Wave::Noise: {
             const uint32_t bit = lfsr & 1u;
             lfsr >>= 1;
             if (bit != 0u) lfsr ^= 0xB4BCD35Cu;
-            return (float(int32_t(lfsr)) * (1.0f / 2147483648.0f)) * 0.85f;
+            return (float(int32_t(lfsr)) * (1.0f / 2147483648.0f)) * 0.85f * noiseSrScale_;
         }
     }
     return 0.0f;
@@ -331,8 +368,8 @@ void JX8PAnalog::renderSample(float& outL, float& outR) {
         vs.vcfSm  += (vcfT  - vs.vcfSm)  * shAlpha;
         vs.vcaSm  += (vcaT  - vs.vcaSm)  * shAlpha;
 
-        const uint16_t div1 = getPitDivider(v, 0);
-        const uint16_t div2 = getPitDivider(v, 1);
+        const uint32_t div1 = getPitDivider(v, 0);
+        const uint32_t div2 = getPitDivider(v, 1);
         double f1 = (div1 >= 2) ? (dco1Clk / double(div1)) : 0.0;
         double f2 = (div2 >= 2) ? (dco2Clk / double(div2)) : 0.0;
         f1 = std::min(f1, sampleRate_ * 0.45);
@@ -350,12 +387,14 @@ void JX8PAnalog::renderSample(float& outL, float& outR) {
             wrapFrac = (dt1 > 1e-9) ? (vs.phase1 / dt1) : 0.0;
         }
 
-        vs.phase2 += dt2;
-        if (vs.phase2 >= 1.0) vs.phase2 -= 1.0;
-
-        // Hard Sync (SYNC 1 and SYNC 2): DCO-1 master resets DCO-2 slave phase
-        if ((xmod == XMod::Sync1 || xmod == XMod::Sync2) && dco1Wrapped) {
+        const bool syncOn = (xmod == XMod::Sync1 || xmod == XMod::Sync2);
+        const bool synced = syncOn && dco1Wrapped;
+        const double prevPhase2 = vs.phase2;
+        if (synced) {
             vs.phase2 = wrapFrac * dt2;
+            if (vs.phase2 >= 1.0) vs.phase2 -= std::floor(vs.phase2);
+        } else {
+            vs.phase2 += dt2;
             if (vs.phase2 >= 1.0) vs.phase2 -= 1.0;
         }
 
@@ -364,7 +403,34 @@ void JX8PAnalog::renderSample(float& outL, float& outR) {
         }
 
         const float osc1 = renderOsc(vs.phase1, dt1, wf1, vs.lfsr);
-        float osc2 = renderOsc(vs.phase2, dt2, wf2, vs.lfsr);
+        float syncCorr = 0.0f;
+        double maxLook2 = 1.0;
+        if (syncOn && wf2 != Wave::Noise) {
+            if (synced) {
+                const double dBefore = 1.0 - wrapFrac;
+                double prePh = prevPhase2 + dBefore * dt2;
+                if (prePh >= 1.0) {
+                    if (dt2 > 1e-12 && prevPhase2 < 1.0) {
+                        const double tWrap = (1.0 - prevPhase2) / dt2;
+                        const float natJump = (wf2 == Wave::Saw) ? -2.0f : (wf2 == Wave::Square ? 1.84f : 1.70f);
+                        syncCorr -= 0.5f * natJump * float(tWrap * tWrap);
+                    }
+                    prePh -= std::floor(prePh);
+                }
+                const float jump = renderOscRaw(0.0, wf2) - renderOscRaw(prePh, wf2);
+                syncCorr -= 0.5f * jump * float(dBefore * dBefore);
+            }
+            if (dt1 > 1e-9 && vs.phase1 + dt1 >= 1.0) {
+                const double dNext = std::clamp((1.0 - vs.phase1) / dt1, 0.0, 1.0);
+                const double wNext = 1.0 - dNext;
+                maxLook2 = dNext;
+                double preNext = vs.phase2 + dNext * dt2;
+                if (preNext >= 1.0) preNext -= std::floor(preNext);
+                const float jumpNext = renderOscRaw(0.0, wf2) - renderOscRaw(preNext, wf2);
+                syncCorr += 0.5f * jumpNext * float(wNext * wNext);
+            }
+        }
+        float osc2 = renderOsc(vs.phase2, dt2, wf2, vs.lfsr, synced && wf2 != Wave::Noise, maxLook2) + syncCorr;
 
         // Verified Manual p. 15 & Service Manual p. 28: SYNC 2 engages SYNC + METAL (XMOD) together
         if (xmod == XMod::Sync2 || xmod == XMod::CrossMod) {
@@ -385,17 +451,28 @@ void JX8PAnalog::renderSample(float& outL, float& outR) {
             mixed = hp;
         }
 
-        // IR3R05 24 dB/oct 4-pole ZDF OTA low-pass filter
-        double fc = 18.0 * std::pow(2.0, 10.0 * double(vs.vcfSm)) * double(vs.cutoffTrim);
+        // IR3R05 24 dB/oct 4-pole ZDF OTA low-pass filter (exact (1-G) feedback state + 2-iter NR)
+        double fc = 18.0 * std::exp2(10.0 * double(vs.vcfSm)) * double(vs.cutoffTrim);
         fc = std::clamp(fc, 16.0, sampleRate_ * 0.44);
         const float g = float(std::tan(kPi * fc * invSr));
         const float G = g / (1.0f + g);
-        const float G2 = G * G;
-        const float G3 = G2 * G;
-        const float G4 = G2 * G2;
-
-        const float S = G3 * vs.s1 + G2 * vs.s2 + G * vs.s3 + vs.s4;
-        const float u = std::tanh((mixed * bassComp - kRes * S) / (1.0f + kRes * G4));
+        const float driveIn = mixed * bassComp;
+        float u = std::tanh(driveIn);
+        if (kRes > 1.0e-4f) {
+            const float G2 = G * G;
+            const float G3 = G2 * G;
+            const float G4 = G2 * G2;
+            const float S = (1.0f - G) * (G3 * vs.s1 + G2 * vs.s2 + G * vs.s3 + vs.s4);
+            float y4Est = (G4 * driveIn + S) / (1.0f + kRes * G4);
+            for (int it = 0; it < 2; ++it) {
+                const float th = std::tanh(driveIn - kRes * y4Est);
+                const float err = y4Est - G4 * th - S;
+                if (std::abs(err) < 1.0e-6f) break;
+                const float dth = 1.0f - th * th;
+                y4Est -= err / (1.0f + kRes * G4 * dth);
+            }
+            u = std::tanh(driveIn - kRes * y4Est);
+        }
 
         const float v1 = (u - vs.s1) * G;
         const float y1 = v1 + vs.s1;
@@ -413,6 +490,11 @@ void JX8PAnalog::renderSample(float& outL, float& outR) {
         const float y4 = v4 + vs.s4;
         vs.s4 = y4 + v4;
 
+        vs.s1 = flushDenormal(vs.s1);
+        vs.s2 = flushDenormal(vs.s2);
+        vs.s3 = flushDenormal(vs.s3);
+        vs.s4 = flushDenormal(vs.s4);
+        vs.hpfPrevOut = flushDenormal(vs.hpfPrevOut);
         const float vcaGain = vs.vcaSm * vcaLvlSm_ * vs.gainTrim;
         voiceSum += std::tanh(y4 * 1.15f) * vcaGain;
     }
@@ -458,9 +540,11 @@ void JX8PAnalog::renderSample(float& outL, float& outR) {
     const float r = mono * dryGain + chorusLpR_ * chorusWetSm_;
 
     const float yL = l - dcInL_ + dcR_ * dcOutL_;
-    dcInL_ = l; dcOutL_ = yL;
+    dcInL_ = l; dcOutL_ = flushDenormal(yL);
     const float yR = r - dcInR_ + dcR_ * dcOutR_;
-    dcInR_ = r; dcOutR_ = yR;
+    dcInR_ = r; dcOutR_ = flushDenormal(yR);
+    chorusLpL_ = flushDenormal(chorusLpL_);
+    chorusLpR_ = flushDenormal(chorusLpR_);
 
     outL = std::clamp(yL, -1.0f, 1.0f);
     outR = std::clamp(yR, -1.0f, 1.0f);

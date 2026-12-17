@@ -221,6 +221,7 @@ void JX8PBoard::runMilliseconds(double ms) {
 }
 
 void JX8PBoard::processAudio(float* outL, float* outR, int numSamples, float masterGain) {
+    if (!outL || numSamples <= 0) return;
     if (!hasRoms()) {
         std::memset(outL, 0, size_t(numSamples) * sizeof(float));
         if (outR && outR != outL) std::memset(outR, 0, size_t(numSamples) * sizeof(float));
