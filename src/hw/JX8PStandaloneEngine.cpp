@@ -522,7 +522,7 @@ void JX8PStandaloneEngine::stepControlTick(double dtSec) {
     const double lfoDelayTarget = (double(tone_[45]) / 127.0) * 3.0;
 
     // Effective aftertouch: combine left-cheek slider & MIDI channel pressure (mutually exclusive target)
-    const float atIntensity = std::clamp(aftertouchSlider_ * std::max(channelPressure_, aftertouchSlider_ > 0.01f ? 1.0f : 0.0f), 0.0f, 1.0f);
+    const float atIntensity = std::clamp(std::max(aftertouchSlider_, channelPressure_), 0.0f, 1.0f);
     const float atVib   = (aftertouchMode_ == 1) ? atIntensity : 0.0f;
     const float atBrill = (aftertouchMode_ == 2) ? atIntensity : 0.0f;
     const float atVol   = (aftertouchMode_ == 3) ? atIntensity : 0.0f;

@@ -246,16 +246,22 @@ bool OpenJX8PProcessor::isBusesLayoutSupported(const BusesLayout& layouts) const
 }
 
 void OpenJX8PProcessor::prepareToPlay(double sampleRate, int) {
-    std::lock_guard<std::mutex> lock(boardMutex_);
-    sampleRate_ = std::max(8000.0, sampleRate);
-    board_.setSampleRate(sampleRate_);
-    standalone_.setSampleRate(sampleRate_);
-    safetyLimiter_.prepare(sampleRate_);
-    safetyLimiter_.setMasterVolumeDb(0.0f);
-    midiOutFramer_.reset();
-    midiClockPhase_ = 0.0;
-    hostWasPlaying_ = false;
-    setLatencySamples(safetyLimiter_.latencySamples());
+    int latency = 0;
+    {
+        std::lock_guard<std::mutex> lock(boardMutex_);
+        sampleRate_ = std::max(8000.0, sampleRate);
+        board_.setSampleRate(sampleRate_);
+        standalone_.setSampleRate(sampleRate_);
+        safetyLimiter_.prepare(sampleRate_);
+        const auto mode = suite::SafetyLimiter::effectiveMode(extSettings_.rt.limiterMode, extSettings_.rt.zeroLatencyMode);
+        safetyLimiter_.setMode(mode);
+        safetyLimiter_.setMasterVolumeDb(0.0f);
+        latency = suite::SafetyLimiter::latencyForMode(mode);
+        midiOutFramer_.reset();
+        midiClockPhase_ = 0.0;
+        hostWasPlaying_ = false;
+    }
+    setLatencySamples(latency);
 }
 
 void OpenJX8PProcessor::reset() {
@@ -967,7 +973,7 @@ void OpenJX8PProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
     }
 
     safetyLimiter_.setMasterVolumeDb(0.0f);
-    safetyLimiter_.setMode(static_cast<suite::SafetyLimiter::Mode>(rt.limiterMode));
+    safetyLimiter_.setMode(suite::SafetyLimiter::effectiveMode(rt.limiterMode, rt.zeroLatencyMode));
     safetyLimiter_.setCeilingDb(rt.limiterCeilingDb);
     safetyLimiter_.process(outL, outR, numSamples);
 
@@ -1146,6 +1152,9 @@ void OpenJX8PProcessor::setStateInformation(const void* data, int sizeInBytes) {
 
         ApvtsSyncBundle legacyBundle;
         bool needLegacySync = false;
+        bool extRestored = false;
+        auto restoredLimMode = suite::SafetyLimiter::Mode::SoftClip;
+        float restoredLimCeil = -0.3f;
         {
             std::lock_guard<std::mutex> lock(boardMutex_);
             if (b64.isNotEmpty()) {
@@ -1191,6 +1200,9 @@ void OpenJX8PProcessor::setStateInformation(const void* data, int sizeInBytes) {
                         restored.fromXml(extXml.get());
                         extSettings_ = restored;
                         rtSettings_.publish(extSettings_.rt);
+                        restoredLimMode = suite::SafetyLimiter::effectiveMode(extSettings_.rt.limiterMode, extSettings_.rt.zeroLatencyMode);
+                        restoredLimCeil = extSettings_.rt.limiterCeilingDb;
+                        extRestored = true;
                     }
                 }
                 if (root.hasProperty("editorWidth"))
@@ -1201,6 +1213,13 @@ void OpenJX8PProcessor::setStateInformation(const void* data, int sizeInBytes) {
                     pg800Expanded_.store(bool(root.getProperty("pg800Expanded")), std::memory_order_relaxed);
             }
             refreshSnapshotLocked();
+        }
+
+        if (extRestored) {
+            safetyLimiter_.setMode(restoredLimMode);
+            safetyLimiter_.setCeilingDb(restoredLimCeil);
+            safetyLimiter_.setMasterVolumeDb(0.0f);
+            setLatencySamples(suite::SafetyLimiter::latencyForMode(restoredLimMode));
         }
 
         if (needLegacySync) applyApvtsBundleUnlocked(legacyBundle, true);
@@ -2043,10 +2062,11 @@ JX8PUiSnapshot OpenJX8PProcessor::getUiSnapshot() const {
 void OpenJX8PProcessor::applyExtendedSettings(const suite::ExtendedSettings& next) {
     extSettings_ = next;
     rtSettings_.publish(extSettings_.rt);
-    safetyLimiter_.setMode(static_cast<suite::SafetyLimiter::Mode>(extSettings_.rt.limiterMode));
+    const auto mode = suite::SafetyLimiter::effectiveMode(extSettings_.rt.limiterMode, extSettings_.rt.zeroLatencyMode);
+    safetyLimiter_.setMode(mode);
     safetyLimiter_.setCeilingDb(extSettings_.rt.limiterCeilingDb);
     safetyLimiter_.setMasterVolumeDb(0.0f);
-    setLatencySamples(safetyLimiter_.latencySamples());
+    setLatencySamples(suite::SafetyLimiter::latencyForMode(mode));
     setParamSynced(apvts, "master_tune", float(std::clamp(extSettings_.rt.masterTuneA4Hz, 436.0, 448.0)));
     {
         std::lock_guard<std::mutex> lock(boardMutex_);
