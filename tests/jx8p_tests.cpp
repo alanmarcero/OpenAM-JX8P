@@ -209,8 +209,8 @@ int main(int argc, char** argv) {
         pit.write8253(0, 0, 200);
         const uint32_t d2 = pit.getPitDivider(0, 0);
         check(d1 == 100 && d2 == 200, "8253 counter-latch command preserves rwMode");
-        pit.write8253(0, 0, 0); // LSB-only count 0 represents 256 (not 65536) on Intel 8253
-        check(pit.getPitDivider(0, 0) == 256, "8253 LSB-only reload 0 maps to 256");
+        pit.write8253(0, 0, 0); // Intel 8253 LSB-only loads 16-bit 0x0000 -> 65536 (matches MAME pit8253.cpp)
+        check(pit.getPitDivider(0, 0) == 65536, "8253 LSB-only reload 0 maps to 65536");
     }
 
     std::printf("=== Result: %d failure(s) ===\n", gFails);

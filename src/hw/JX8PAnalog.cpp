@@ -174,7 +174,8 @@ void JX8PAnalog::write8253(int chip, uint8_t reg, uint8_t val) {
     const uint8_t rw = (c.mode >> 4) & 0x03;
     uint32_t div = 0;
     if (rw == 1) {
-        div = (val == 0) ? 256u : uint32_t(val);
+        // Intel 8253/8254: 16-bit down-counter with LSB-only zero-extends MSB to 0, so 0 -> 65536 (MAME pit8253.cpp).
+        div = (val == 0) ? 65536u : uint32_t(val);
     } else if (rw == 2) {
         div = (val == 0) ? 65536u : (uint32_t(val) << 8);
     } else {
