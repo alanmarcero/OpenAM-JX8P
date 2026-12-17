@@ -16,6 +16,43 @@ static inline float flushDenormal(float x) noexcept {
     return (std::abs(x) < 1.0e-24f) ? 0.0f : x;
 }
 
+static inline double fastExp2(double x) noexcept {
+    constexpr double kLn2 = 0.69314718055994530942;
+    x = std::clamp(x, -100.0, 100.0);
+    const double t = static_cast<double>(static_cast<int64_t>(x + 0.5));
+    const double nD = (t > x + 0.5) ? (t - 1.0) : t;
+    const double u = (x - nD) * kLn2;
+    const double poly = 1.0 + u * (1.0 + u * (0.5 + u * (1.0 / 6.0 + u * (1.0 / 24.0
+        + u * (1.0 / 120.0 + u * (1.0 / 720.0 + u * (1.0 / 5040.0 + u * (1.0 / 40320.0))))))));
+    const uint64_t bits = static_cast<uint64_t>(static_cast<int64_t>(nD) + 1023LL) << 52;
+    double scale = 1.0;
+    std::memcpy(&scale, &bits, sizeof(scale));
+    return poly * scale;
+}
+
+static inline float fastTanhF(float xf) noexcept {
+    const double x = double(xf);
+    const double a = std::abs(x);
+    if (a <= 1.8) {
+        const double x2 = x * x;
+        return float(x * (135135.0 + x2 * (17325.0 + x2 * (378.0 + x2)))
+                       / (135135.0 + x2 * (62370.0 + x2 * (3150.0 + 28.0 * x2))));
+    }
+    if (a >= 10.0) return x > 0.0 ? 1.0f : -1.0f;
+    const double e = fastExp2(-2.88539008177792681472 * a);
+    const double r = (1.0 - e) / (1.0 + e);
+    return float(x > 0.0 ? r : -r);
+}
+
+static inline double fastTan(double w) noexcept {
+    if (w < 0.0 || w > 1.35) return std::tan(w);
+    const double h = 0.5 * w;
+    const double h2 = h * h;
+    const double t = h * (135135.0 + h2 * (-17325.0 + h2 * (378.0 - h2)))
+                       / (135135.0 + h2 * (-62370.0 + h2 * (3150.0 - 28.0 * h2)));
+    return (2.0 * t) / (1.0 - t * t);
+}
+
 void JX8PAnalog::updateCoefficients() noexcept {
     const double sr = std::clamp(sampleRate_, 8000.0, 384000.0);
     const double invSr = 1.0 / sr;
@@ -32,6 +69,7 @@ void JX8PAnalog::updateCoefficients() noexcept {
         const double rc = 1.0 / (2.0 * kPi * kHpfHz[s]);
         hpfAlpha_[s] = float(rc / (rc + invSr));
     }
+    for (int v = 0; v < 6; ++v) voices_[v].cachedVcfSm = -1.0f;
 }
 
 void JX8PAnalog::reset() {
@@ -136,7 +174,7 @@ void JX8PAnalog::write8253(int chip, uint8_t reg, uint8_t val) {
     const uint8_t rw = (c.mode >> 4) & 0x03;
     uint32_t div = 0;
     if (rw == 1) {
-        div = (val == 0) ? 65536u : uint32_t(val);
+        div = (val == 0) ? 256u : uint32_t(val);
     } else if (rw == 2) {
         div = (val == 0) ? 65536u : (uint32_t(val) << 8);
     } else {
@@ -360,9 +398,10 @@ void JX8PAnalog::renderSample(float& outL, float& outR) {
     for (int v = 0; v < 6; ++v) {
         auto& vs = voices_[v];
 
-        const float mix2T = float(sh_[0xD0 + v]) / 4095.0f;
-        const float vcfT  = float(sh_[0xD8 + v]) / 4095.0f;
-        const float vcaT  = float(sh_[0xE0 + v]) / 4095.0f;
+        constexpr float kInv4095 = 1.0f / 4095.0f;
+        const float mix2T = float(sh_[0xD0 + v]) * kInv4095;
+        const float vcfT  = float(sh_[0xD8 + v]) * kInv4095;
+        const float vcaT  = float(sh_[0xE0 + v]) * kInv4095;
 
         vs.mix2Sm += (mix2T - vs.mix2Sm) * shAlpha;
         vs.vcfSm  += (vcfT  - vs.vcfSm)  * shAlpha;
@@ -448,7 +487,7 @@ void JX8PAnalog::renderSample(float& outL, float& outR) {
         // Verified Manual p. 15 & Service Manual p. 28: SYNC 2 engages SYNC + METAL (XMOD) together
         if (xmod == XMod::Sync2 || xmod == XMod::CrossMod) {
             const float ring = osc1 * osc2 * 1.45f;
-            osc2 = std::tanh(ring + osc2 * 0.18f);
+            osc2 = fastTanhF(ring + osc2 * 0.18f);
         }
 
         float mixed = (osc1 * mix1Sm_ + osc2 * vs.mix2Sm) * 0.46f;
@@ -465,26 +504,34 @@ void JX8PAnalog::renderSample(float& outL, float& outR) {
         }
 
         // IR3R05 24 dB/oct 4-pole ZDF OTA low-pass filter (exact (1-G) feedback state + 2-iter NR)
-        double fc = 18.0 * std::exp2(10.0 * double(vs.vcfSm)) * double(vs.cutoffTrim);
-        fc = std::clamp(fc, 16.0, sampleRate_ * 0.44);
-        const float g = float(std::tan(kPi * fc * invSr));
-        const float G = g / (1.0f + g);
+        if (vs.vcfSm != vs.cachedVcfSm) {
+            vs.cachedVcfSm = vs.vcfSm;
+            double fc = 18.0 * fastExp2(10.0 * double(vs.vcfSm)) * double(vs.cutoffTrim);
+            fc = std::clamp(fc, 16.0, sampleRate_ * 0.44);
+            const float g = float(fastTan(kPi * fc * invSr));
+            vs.cachedG = g / (1.0f + g);
+        }
+        const float G = vs.cachedG;
         const float driveIn = mixed * bassComp;
-        float u = std::tanh(driveIn);
-        if (kRes > 1.0e-4f) {
+        float u;
+        if (kRes <= 1.0e-4f) {
+            u = fastTanhF(driveIn);
+        } else {
             const float G2 = G * G;
             const float G3 = G2 * G;
             const float G4 = G2 * G2;
             const float S = (1.0f - G) * (G3 * vs.s1 + G2 * vs.s2 + G * vs.s3 + vs.s4);
             float y4Est = (G4 * driveIn + S) / (1.0f + kRes * G4);
+            bool converged = false;
+            float th = 0.0f;
             for (int it = 0; it < 2; ++it) {
-                const float th = std::tanh(driveIn - kRes * y4Est);
+                th = fastTanhF(driveIn - kRes * y4Est);
                 const float err = y4Est - G4 * th - S;
-                if (std::abs(err) < 1.0e-6f) break;
+                if (std::abs(err) < 1.0e-6f) { converged = true; break; }
                 const float dth = 1.0f - th * th;
                 y4Est -= err / (1.0f + kRes * G4 * dth);
             }
-            u = std::tanh(driveIn - kRes * y4Est);
+            u = converged ? th : fastTanhF(driveIn - kRes * y4Est);
         }
 
         const float v1 = (u - vs.s1) * G;
@@ -509,10 +556,10 @@ void JX8PAnalog::renderSample(float& outL, float& outR) {
         vs.s4 = flushDenormal(vs.s4);
         vs.hpfPrevOut = flushDenormal(vs.hpfPrevOut);
         const float vcaGain = vs.vcaSm * vcaLvlSm_ * vs.gainTrim;
-        voiceSum += std::tanh(y4 * 1.15f) * vcaGain;
+        voiceSum += fastTanhF(y4 * 1.15f) * vcaGain;
     }
 
-    const float mono = std::tanh(voiceSum * (masterSm_ * 0.72f));
+    const float mono = fastTanhF(voiceSum * (masterSm_ * 0.72f));
 
     // Roland MN3009 (256-stage BBD) + MN3101 (clock driver) Stereo Analog Chorus
     const ChorusMode cm = getChorusMode();
@@ -526,27 +573,28 @@ void JX8PAnalog::renderSample(float& outL, float& outR) {
     chorusLfoPhase_ += lfoHz * invSr;
     if (chorusLfoPhase_ >= 1.0) chorusLfoPhase_ -= 1.0;
 
-    const double tri = (chorusLfoPhase_ < 0.5) ? (chorusLfoPhase_ * 4.0 - 1.0) : (3.0 - chorusLfoPhase_ * 4.0);
-    const double depthMs  = (cm == ChorusMode::Chorus2) ? 2.45 : 1.75;
-    const double centerMs = (cm == ChorusMode::Chorus2) ? 3.85 : 3.25;
+    if (cm != ChorusMode::Off || chorusWetSm_ > 1.0e-6f) {
+        const double tri = (chorusLfoPhase_ < 0.5) ? (chorusLfoPhase_ * 4.0 - 1.0) : (3.0 - chorusLfoPhase_ * 4.0);
+        const double depthMs  = (cm == ChorusMode::Chorus2) ? 2.45 : 1.75;
+        const double centerMs = (cm == ChorusMode::Chorus2) ? 3.85 : 3.25;
+        constexpr int kChorusMask = kChorusBufSize - 1;
+        auto readDelay = [&](double delayMs) -> float {
+            const double delaySamps = std::clamp(delayMs * 0.001 * sampleRate_, 1.0, double(kChorusBufSize - 3));
+            double readPos = double(chorusWritePos_) - delaySamps;
+            while (readPos < 0.0) readPos += double(kChorusBufSize);
+            const int ip = int(readPos);
+            const int i0 = ip & kChorusMask;
+            const int i1 = (i0 + 1) & kChorusMask;
+            const float frac = float(readPos - double(ip));
+            return chorusBuf_[i0] + frac * (chorusBuf_[i1] - chorusBuf_[i0]);
+        };
+        const float wetL = readDelay(centerMs + depthMs * tri);
+        const float wetR = readDelay(centerMs - depthMs * tri);
+        chorusLpL_ += (wetL - chorusLpL_) * bbdAlpha_;
+        chorusLpR_ += (wetR - chorusLpR_) * bbdAlpha_;
+    }
 
-    auto readDelay = [&](double delayMs) -> float {
-        const double delaySamps = std::clamp(delayMs * 0.001 * sampleRate_, 1.0, double(kChorusBufSize - 3));
-        double readPos = double(chorusWritePos_) - delaySamps;
-        while (readPos < 0.0) readPos += double(kChorusBufSize);
-        const int i0 = int(readPos) % kChorusBufSize;
-        const int i1 = (i0 + 1) % kChorusBufSize;
-        const float frac = float(readPos - std::floor(readPos));
-        return chorusBuf_[i0] + frac * (chorusBuf_[i1] - chorusBuf_[i0]);
-    };
-
-    const float wetL = readDelay(centerMs + depthMs * tri);
-    const float wetR = readDelay(centerMs - depthMs * tri);
-
-    chorusLpL_ += (wetL - chorusLpL_) * bbdAlpha_;
-    chorusLpR_ += (wetR - chorusLpR_) * bbdAlpha_;
-
-    chorusWritePos_ = (chorusWritePos_ + 1) % kChorusBufSize;
+    chorusWritePos_ = (chorusWritePos_ + 1) & (kChorusBufSize - 1);
 
     const float dryGain = 1.0f - chorusWetSm_ * 0.25f;
     const float l = mono * dryGain + chorusLpL_ * chorusWetSm_;
@@ -563,7 +611,7 @@ void JX8PAnalog::renderSample(float& outL, float& outR) {
     outR = std::clamp(yR, -1.0f, 1.0f);
 
     scopeBuf_[scopeWritePos_] = 0.5f * (outL + outR);
-    scopeWritePos_ = (scopeWritePos_ + 1) % kScopeSize;
+    scopeWritePos_ = (scopeWritePos_ + 1) & (kScopeSize - 1);
 }
 
 } // namespace jx8p
