@@ -158,6 +158,28 @@ int main() {
     check(sr384Finite && pk384 > 0.01f && pkHpf0 > 0.01f && eng.analog().getHpfStep() == 0,
           "384 kHz Chorus II (4096 buffer) & HPF step-0 state reset run finite and clean");
 
+    // 8) MIDI channel pressure drives aftertouch modulation even when the panel slider is at 0,
+    //    and the panel slider still works independently when channel pressure is 0.
+    {
+        auto measureAtVolPeak = [&](float slider, float pressure) -> float {
+            eng.setSampleRate(44100.0);
+            eng.reset();
+            auto t = JX8PSysex::makeInitTone();
+            eng.loadTone59(t, 0, 0);
+            eng.setAftertouchMode(3); // Volume destination (0.5 + 0.5 * atIntensity)
+            eng.setAftertouchSlider(slider);
+            eng.setChannelPressure(pressure);
+            eng.noteOn(60, 100);
+            bool fin = true;
+            return renderPeakAndVerifyFinite(eng, 4096, fin);
+        };
+        const float pkNone   = measureAtVolPeak(0.0f, 0.0f);
+        const float pkMidi   = measureAtVolPeak(0.0f, 1.0f);
+        const float pkSlider = measureAtVolPeak(1.0f, 0.0f);
+        check(pkNone > 0.01f && pkMidi > pkNone * 1.4f && pkSlider > pkNone * 1.4f,
+              "Aftertouch Volume responds to MIDI channel pressure (slider=0) and panel slider (pressure=0)");
+    }
+
     std::printf("=== test_jx8p_standalone: %s (%d failures) ===\n", gFails == 0 ? "PASS" : "FAIL", gFails);
     return gFails == 0 ? 0 : 1;
 }
