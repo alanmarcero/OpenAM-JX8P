@@ -146,14 +146,34 @@ int runComprehensiveTests() {
                   && proc.apvts.getParameter("master_tune") != nullptr,
               "Level 2 & performance params exist in APVTS");
 
-        // 2) Cold-boot VFD shows "  P17 SOUNDTRACK" (ignoring case) and all 664 presets loaded
+        // v2.1 ROM formats single digits without leading zeros ("  C1  "); standalone uses zero-padded prefixes.
         const auto bootSnap = proc.getUiSnapshot();
         const juce::String bootVfd(bootSnap.vfdChars, 16);
-        check(bootVfd.startsWith("  P17 ") && bootVfd.toUpperCase().contains("SOUNDTRACK"),
-              "Cold-boot VFD displays '  P17 SOUNDTRACK'");
+        const char* expectedBootVfd = bootSnap.romLoaded ? "  C1  BA JP08 02" : "  C01 BA JP08 02";
+        check(bootVfd == expectedBootVfd
+                  && bootSnap.activeBankId == "alan_m_bank_a"
+                  && bootSnap.activeProgramName == "BA JP08 02"
+                  && bootSnap.activeBank == 0 && bootSnap.activeToneNum == 0,
+              "Cold-boot loads Alan M Bank A slot 1 ('  C01 BA JP08 02')");
+        check(proc.getNumPrograms() == 96, "getNumPrograms() remains 96");
         int totalPresets = 0;
         for (const auto& bb : proc.bundledBanks()) totalPresets += int(bb.tones.size());
         check(totalPresets == 664, "All 664 presets pre-bundled via Jx8pPresetData");
+
+        proc.stepPatch(-1);
+        const auto wrapBack = proc.getUiSnapshot();
+        proc.stepPatch(+1);
+        const auto wrapFwd = proc.getUiSnapshot();
+        proc.stepPatch(+1);
+        const auto stepNext = proc.getUiSnapshot();
+        proc.stepPatch(-1);
+        check(wrapBack.activeBankId == "alan_m_bank_a" && wrapBack.activeToneNum == 31
+                  && wrapBack.activeProgramName == "FX JP08 28"
+                  && wrapFwd.activeBankId == "alan_m_bank_a" && wrapFwd.activeToneNum == 0
+                  && wrapFwd.activeProgramName == "BA JP08 02"
+                  && stepNext.activeBankId == "alan_m_bank_a" && stepNext.activeToneNum == 1
+                  && stepNext.activeProgramName == "BA JP08 03",
+              "stepPatch(+1)/(-1) wraps cleanly across Alan M Bank A");
 
         // 3) Bug #1: importNvramBackup() completes cleanly without deadlocking boardMutex_
         const auto nvramFile = tmpRoot.getChildFile("test_nvram.bin");
@@ -218,8 +238,13 @@ int runComprehensiveTests() {
             proc2.setPlayConfigDetails(0, 2, 48000.0, 256);
             proc2.prepareToPlay(48000.0, 256);
             proc2.setStateInformation(state.getData(), int(state.getSize()));
+            const auto aSnap = proc2.getUiSnapshot();
+            const juce::String aVfd(aSnap.vfdChars, 16);
             check(std::abs(proc2.apvts.getRawParameterValue("pg_23")->load() - 45.0f) < 1.5f,
                   "ROM-less getStateInformation / setStateInformation preserves edited tone");
+            check(aSnap.activeBankId == "preset_a" && aSnap.activeBank == 2 && aSnap.activeToneNum == 0
+                      && aVfd.startsWith(aSnap.romLoaded ? "  P1  " : "  P01 "),
+                  "setStateInformation overrides Alan M Bank A startup back to preset_a");
 
             // Lock Param preserves locked pg_23 across patch load & Paste
             proc2.midiCc().setLocked("pg_23", true);
@@ -227,6 +252,17 @@ int runComprehensiveTests() {
             check(std::abs(proc2.apvts.getRawParameterValue("pg_23")->load() - 45.0f) < 1.5f,
                   "Lock Param preserves locked parameter across patch changes");
             proc2.midiCc().setLocked("pg_23", false);
+
+            proc2.selectBankAndSlot("preset_b", 2);
+            juce::MemoryBlock stateB;
+            proc2.getStateInformation(stateB);
+            proc2.selectBankAndSlot("alan_m_bank_a", 0);
+            proc2.setStateInformation(stateB.getData(), int(stateB.getSize()));
+            const auto bSnap = proc2.getUiSnapshot();
+            const juce::String bVfd(bSnap.vfdChars, 16);
+            check(bSnap.activeBankId == "preset_b" && bSnap.activeBank == 3 && bSnap.activeToneNum == 2
+                      && bVfd.startsWith(bSnap.romLoaded ? " -P3  " : "..P03 "),
+                  "setStateInformation overrides Alan M Bank A back to preset_b");
         }
 
         // 7) Bug #11: Patch Browser Title-Case stdCategory filter & 59-byte content hash + saveCurrentPatchToUserBank
