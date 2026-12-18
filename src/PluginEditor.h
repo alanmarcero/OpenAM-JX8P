@@ -187,7 +187,7 @@ private:
     // Unified 34 px top studio utility bar controls
     juce::ComboBox bankBox_;
     SafeTopButton prevPatchBtn_{ "<" };
-    SafeTopButton patchBannerBtn_{ "[P17] SOUNDTRACK" };
+    SafeTopButton patchBannerBtn_{ "[C01] BA JP08 02" };
     SafeTopButton nextPatchBtn_{ ">" };
     SafeTopButton loadRomBtn_{ "LOAD ROM" };
     SafeTopButton importSyxBtn_{ "IMPORT .SYX" };

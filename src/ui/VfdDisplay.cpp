@@ -31,7 +31,7 @@ constexpr uint16_t kAll14 = 0x3FFFu;
 VfdDisplay::VfdDisplay() {
     setOpaque(false);
     setInterceptsMouseClicks(false, false);
-    setText("  P17 SOUNDTRACK");
+    setText("  C01 BA JP08 02");
 }
 
 void VfdDisplay::setState(const char chars[16], const bool blink[16], int cursorCol, bool cursorBlink) {

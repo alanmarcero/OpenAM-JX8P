@@ -27,24 +27,24 @@ struct JX8PUiSnapshot {
     bool romLoaded = false;
     juce::String romSource;
 
-    char vfdChars[16]{};
+    char vfdChars[16]{ ' ', ' ', 'C', '0', '1', ' ', 'B', 'A', ' ', 'J', 'P', '0', '8', ' ', '0', '2' };
     bool vfdBlink[16]{};
     int  vfdCursorCol = 0;
     bool vfdCursorBlink = false;
 
     jx8p::JX8PBoard::PanelLeds leds;
-    uint8_t activeBank = 2;
-    uint8_t activeToneNum = 16;
+    uint8_t activeBank = 0;
+    uint8_t activeToneNum = 0;
     uint8_t keyAssignMode = 0;
     uint8_t editMode = 0;
     uint8_t editParamIndex = 23;
     uint8_t aftertouchMask = 0;
 
-    int currentProgram = 16;
-    juce::String activeBankId = "preset_a";
-    juce::String activeBankName = "Factory Preset A";
-    juce::String activeProgramName = "SOUNDTRACK";
-    juce::String activePatchUri = "preset_a::17";
+    int currentProgram = 0;
+    juce::String activeBankId = "alan_m_bank_a";
+    juce::String activeBankName = "Alan M Bank A";
+    juce::String activeProgramName = "BA JP08 02";
+    juce::String activePatchUri = "alan_m_bank_a::01";
     bool patchDirty = false;
 
     std::array<uint8_t, 48> params{};
@@ -90,22 +90,22 @@ struct JX8PUiSnapshot {
 struct JX8PUiSnapshotPod {
     bool romLoaded = false;
     char romSource[96]{};
-    char vfdChars[16]{};
+    char vfdChars[16]{ ' ', ' ', 'C', '0', '1', ' ', 'B', 'A', ' ', 'J', 'P', '0', '8', ' ', '0', '2' };
     bool vfdBlink[16]{};
     int  vfdCursorCol = 0;
     bool vfdCursorBlink = false;
     jx8p::JX8PBoard::PanelLeds leds;
-    uint8_t activeBank = 2;
-    uint8_t activeToneNum = 16;
+    uint8_t activeBank = 0;
+    uint8_t activeToneNum = 0;
     uint8_t keyAssignMode = 0;
     uint8_t editMode = 0;
     uint8_t editParamIndex = 23;
     uint8_t aftertouchMask = 0;
-    int currentProgram = 16;
-    char activeBankId[48]{};
-    char activeBankName[48]{};
-    char activeProgramName[32]{};
-    char activePatchUri[96]{};
+    int currentProgram = 0;
+    char activeBankId[48] = "alan_m_bank_a";
+    char activeBankName[48] = "Alan M Bank A";
+    char activeProgramName[32] = "BA JP08 02";
+    char activePatchUri[96] = "alan_m_bank_a::01";
     bool patchDirty = false;
     std::array<uint8_t, 48> params{};
     char bankToneNames[32][12]{};
@@ -358,10 +358,10 @@ private:
     float lastMasterTuneApvts_ = 440.0f;
     float modWheelNorm_ = 0.0f;
 
-    juce::String activeBankId_{ "preset_a" };
-    juce::String activeBankName_{ "Factory Preset A" };
-    juce::String activePatchUri_{ "preset_a::17" };
-    int activeBankSlot_ = 16;
+    juce::String activeBankId_{ "alan_m_bank_a" };
+    juce::String activeBankName_{ "Alan M Bank A" };
+    juce::String activePatchUri_{ "alan_m_bank_a::01" };
+    int activeBankSlot_ = 0;
 
     juce::String loadedRomPath_;
     juce::String romSourceName_;

@@ -12,6 +12,13 @@ namespace {
 
 constexpr const char* kAlanMBankId = "alan_m_bank_a";
 
+const BundledPresetBank* findBundledBank(const std::vector<BundledPresetBank>& banks, const char* id) {
+    for (const auto& b : banks) {
+        if (b.id == id) return &b;
+    }
+    return nullptr;
+}
+
 template <size_t N>
 void copyCString(char (&dst)[N], const char* src) noexcept {
     if (src == nullptr) {
@@ -165,7 +172,7 @@ void OpenJX8PProcessor::loadBundledPresetBanks() {
     loadOne(kAlanMBankId, "Alan M Bank A", suite::BankKind::Factory,
             Jx8pPresetData::Alan_M_JX8P_Bank_A_syx, Jx8pPresetData::Alan_M_JX8P_Bank_A_syxSize);
 
-    // Seed Internal SRAM (I 1..32) from Factory Internal and M-16C Cartridge (C 1..32) from Marc Schreier.
+    // Seed Internal SRAM (I 1..32) from Factory Internal and M-16C Cartridge (C 1..32) from Alan M Bank A.
     const auto initTone = jx8p::JX8PSysex::makeInitTone();
     internalSramTones_.fill(initTone);
     cartSramTones_.fill(initTone);
@@ -174,9 +181,8 @@ void OpenJX8PProcessor::loadBundledPresetBanks() {
         const auto& intTones = bundledBanks_[2].tones;
         for (size_t i = 0; i < 32 && i < intTones.size(); ++i) internalSramTones_[i] = intTones[i];
     }
-    if (bundledBanks_.size() >= 4) {
-        const auto& msTones = bundledBanks_[3].tones;
-        for (size_t i = 0; i < 32 && i < msTones.size(); ++i) cartSramTones_[i] = msTones[i];
+    if (const auto* alanBank = findBundledBank(bundledBanks_, kAlanMBankId)) {
+        for (size_t i = 0; i < 32 && i < alanBank->tones.size(); ++i) cartSramTones_[i] = alanBank->tones[i];
     }
 }
 
@@ -201,19 +207,20 @@ OpenJX8PProcessor::OpenJX8PProcessor()
 
     loadBundledPresetBanks();
 
-    // Cold-boot standalone silicon with iconic 1985 Factory Preset A slot 16 ("  P17 SOUNDTRACK").
+    // Cold-boot standalone silicon with Alan M Bank A slot 0 ("  C01 BA JP08 02").
+    const auto* alanBank = findBundledBank(bundledBanks_, kAlanMBankId);
     jx8p::Tone59 bootTone = jx8p::JX8PSysex::makeInitTone();
-    if (!bundledBanks_.empty() && bundledBanks_[0].tones.size() > 16) {
-        bootTone = bundledBanks_[0].tones[16];
+    if (alanBank != nullptr && !alanBank->tones.empty()) {
+        bootTone = alanBank->tones[0];
     }
     {
         std::lock_guard<std::mutex> lock(boardMutex_);
-        standalone_.loadTone59(bootTone, 2, 16);
+        standalone_.loadTone59(bootTone, 0, 0);
         board_.restoreEditTone59(bootTone);
-        activeBankId_ = "preset_a";
-        activeBankName_ = "Factory Preset A";
-        activeBankSlot_ = 16;
-        activePatchUri_ = "preset_a::17";
+        activeBankId_ = kAlanMBankId;
+        activeBankName_ = "Alan M Bank A";
+        activeBankSlot_ = 0;
+        activePatchUri_ = "alan_m_bank_a::01";
     }
 
     autoDiscoverAndLoadRoms();
@@ -221,6 +228,18 @@ OpenJX8PProcessor::OpenJX8PProcessor()
     ApvtsSyncBundle bundle;
     {
         std::lock_guard<std::mutex> lock(boardMutex_);
+        if (board_.hasRoms() && alanBank != nullptr && !alanBank->tones.empty()) {
+            // Preserve M-16C header bytes 0x000..0x09F while seeding the 32 tone slots.
+            auto cart = board_.cartRam();
+            for (size_t i = 0; i < 32 && i < alanBank->tones.size(); ++i)
+                std::memcpy(cart.data() + 0x0A0 + i * 59, alanBank->tones[i].data(), 59);
+            board_.loadCartRam(cart.data(), cart.size());
+            board_.selectCartridgeSlot(0);
+            activeBankId_ = kAlanMBankId;
+            activeBankName_ = "Alan M Bank A";
+            activeBankSlot_ = 0;
+            activePatchUri_ = "alan_m_bank_a::01";
+        }
         bundle = captureEngineToApvtsLocked();
         refreshSnapshotLocked();
     }
@@ -286,9 +305,16 @@ void OpenJX8PProcessor::applyStandalonePanelButtonLocked(jx8p::JX8PBoard::Button
         const uint8_t bank = standalone_.getActiveBank();
         jx8p::Tone59 chosen = standalone_.currentTone();
         if (bank == 0) {
+            const auto* alanBank = (activeBankId_ == kAlanMBankId)
+                ? findBundledBank(bundledBanks_, kAlanMBankId) : nullptr;
             chosen = cartSramTones_[size_t(id)];
             activeBankId_ = "cartridge";
             activeBankName_ = "M-16C Cartridge";
+            if (alanBank != nullptr && size_t(id) < alanBank->tones.size()) {
+                chosen = alanBank->tones[size_t(id)];
+                activeBankId_ = kAlanMBankId;
+                activeBankName_ = "Alan M Bank A";
+            }
         }
         if (bank == 1) {
             chosen = internalSramTones_[size_t(id)];
@@ -1162,22 +1188,25 @@ void OpenJX8PProcessor::setStateInformation(const void* data, int sizeInBytes) {
         {
             std::lock_guard<std::mutex> lock(boardMutex_);
             if (b64.isNotEmpty()) {
-                juce::MemoryBlock mb;
-                if (mb.fromBase64Encoding(b64) && mb.getSize() > 0)
-                    board_.loadState(static_cast<const uint8_t*>(mb.getData()), mb.getSize());
+                juce::MemoryOutputStream mos;
+                if (juce::Base64::convertFromBase64(mos, b64) && mos.getDataSize() > 0)
+                    board_.loadState(static_cast<const uint8_t*>(mos.getData()), mos.getDataSize());
             }
             if (root.hasProperty("activeBankId")) activeBankId_ = root.getProperty("activeBankId").toString();
             if (root.hasProperty("activeBankName")) activeBankName_ = root.getProperty("activeBankName").toString();
             if (root.hasProperty("activeBankSlot")) activeBankSlot_ = int(root.getProperty("activeBankSlot"));
             if (root.hasProperty("activePatchUri")) activePatchUri_ = root.getProperty("activePatchUri").toString();
 
+            const uint8_t bank0to3 = (activeBankId_ == "cartridge" || activeBankId_ == kAlanMBankId) ? uint8_t(0)
+                                   : (activeBankId_ == "internal") ? uint8_t(1)
+                                   : (activeBankId_ == "preset_b") ? uint8_t(3) : uint8_t(2);
             if (editB64.isNotEmpty()) {
                 juce::MemoryOutputStream mos;
                 if (juce::Base64::convertFromBase64(mos, editB64) && mos.getDataSize() == 59) {
                     jx8p::Tone59 t{};
                     std::memcpy(t.data(), mos.getData(), 59);
                     jx8p::JX8PSysex::sanitizeTone59(t);
-                    standalone_.loadTone59(t, standalone_.getActiveBank(), uint8_t(activeBankSlot_ & 0x1F));
+                    standalone_.loadTone59(t, bank0to3, uint8_t(activeBankSlot_ & 0x1F));
                     board_.pushTone59ToHardware(t);
                 }
             }
@@ -1194,6 +1223,9 @@ void OpenJX8PProcessor::setStateInformation(const void* data, int sizeInBytes) {
                     board_.setWorkRamParam(specs[i].paramIndex, uint8_t(v));
                     standalone_.setToneParam(specs[i].paramIndex, uint8_t(v));
                 }
+                // Clear the edit-display hold set by setToneParam so the restored VFD bank prefix shows immediately.
+                const auto restoredTone = standalone_.currentTone();
+                standalone_.loadTone59(restoredTone, bank0to3, uint8_t(activeBankSlot_ & 0x1F));
                 midiCc_.restoreState(root);
                 if (auto abTree = root.getChildWithName("OpenAMAbCompare"); abTree.isValid()) {
                     if (auto abXml = abTree.createXml()) abSlots_.fromXml(abXml.get());
@@ -2193,12 +2225,33 @@ bool OpenJX8PProcessor::selectBankAndSlot(const juce::String& bankId, int slotId
 }
 
 void OpenJX8PProcessor::stepPatch(int delta) {
-    const auto snap = getUiSnapshot();
+    juce::String bankId;
+    int curSlot = 0;
+    bool romLoaded = false;
+    int hwBank = -1;
+    int hwTone = 0;
+    {
+        std::lock_guard<std::mutex> lock(boardMutex_);
+        bankId = activeBankId_;
+        curSlot = activeBankSlot_;
+        romLoaded = board_.hasRoms();
+        if (romLoaded) {
+            hwBank = int(board_.getActiveBank());
+            hwTone = int(board_.getActiveToneNum() & 0x1Fu);
+        }
+    }
     const auto& banks = patchManager_.banks();
     for (const auto& b : banks) {
-        if (b.id != snap.activeBankId || b.patches.empty()) continue;
+        if (b.id != bankId || b.patches.empty()) continue;
         const int n = int(b.patches.size());
-        const int next = (activeBankSlot_ + delta + n) % n;
+        if (romLoaded && n == 32) {
+            const int expectedHw = (bankId == "cartridge" || bankId == kAlanMBankId) ? 0
+                                 : (bankId == "internal") ? 1
+                                 : (bankId == "preset_a") ? 2
+                                 : (bankId == "preset_b") ? 3 : -1;
+            if (expectedHw >= 0 && hwBank == expectedHw) curSlot = hwTone;
+        }
+        const int next = ((curSlot + delta) % n + n) % n;
         loadPatchRecord(b.patches[size_t(next)]);
         return;
     }
@@ -2260,9 +2313,14 @@ bool OpenJX8PProcessor::loadPatchRecord(const suite::PatchRecord& rec) {
         ApvtsSyncBundle bundle;
         {
             std::lock_guard<std::mutex> lock(boardMutex_);
+            const bool isAlanM = (bb.id == kAlanMBankId);
             const uint8_t dispSlot = uint8_t(rec.slotIndex % 32);
-            standalone_.loadTone59(tone, 2, dispSlot);
-            board_.pushTone59ToHardware(tone);
+            standalone_.loadTone59(tone, isAlanM ? uint8_t(0) : uint8_t(2), dispSlot);
+            const bool useCartSlot = isAlanM && board_.hasRoms() && rec.slotIndex < 32
+                && std::memcmp(board_.cartRam().data() + 0x0A0 + size_t(rec.slotIndex) * 59,
+                               tone.data(), 59) == 0;
+            if (useCartSlot) board_.selectCartridgeSlot(rec.slotIndex);
+            if (!useCartSlot) board_.pushTone59ToHardware(tone);
             activeBankId_ = bb.id;
             activeBankName_ = bb.name;
             activeBankSlot_ = rec.slotIndex;

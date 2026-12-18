@@ -29,7 +29,7 @@ All bundled `.syx` banks live under [`presets/`](presets/) with SHA-256 verifica
 | **Factory Internal** (`I 1-32`) | 32 | Authentic 1985 Factory Internal RAM (`POLYBRASS2`..`OPEN WIDE`) |
 | **Marc Schreier Collection** | 195 | Classic SynthZone JX-8P community tones (hygiene-filtered, multi-frame verified) |
 | **RCL9 Vintage Collection** | 341 | 1985-1989 vintage JX-8P ROM/RAM SysEx archives (empty & corrupted frames stripped) |
-| **Virtual M-16C Cartridge** (`C 1-32`) | 32 | Writable 32-slot virtual cartridge seeded from curated open-web tones |
+| **Virtual M-16C Cartridge** (`C 1-32`) | 32 | Writable 32-slot virtual cartridge seeded from Alan M Bank A |
 
 ## Optional Bring Your Own ROM (Dual-CPU v2.1 Mode)
 
