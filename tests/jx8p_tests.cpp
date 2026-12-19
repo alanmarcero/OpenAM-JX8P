@@ -295,6 +295,41 @@ int main(int argc, char** argv) {
                   "XMod::Sync2 applies unipolar AM gating on top of hard sync cleanly");
         }
 
+        // Regression JX8P-004: the VCA follows the VCF. A closed VCA must not freeze VCF or HPF state.
+        {
+            jx8p::JX8PAnalog masterGated, vcaGated;
+            auto setSh = [](jx8p::JX8PAnalog& a, uint8_t ch, uint16_t val12) {
+                a.writeMuxSelect(ch);
+                a.writeDac12(uint8_t((val12 & 0x0F) << 4), uint8_t(val12 >> 4));
+                a.writeShStrobe(true);
+                a.writeShStrobe(false);
+            };
+            // Chorus Off, HPF 3, XMod Off. DCO2 Saw at 300 Hz into a 228 Hz VCF.
+            for (auto* a : { &masterGated, &vcaGated }) {
+                setupAnalogVoice(*a, 48000.0, 3333, 3333, 0x72, 0x2D);
+                setSh(*a, 0xD8, 1500);
+            }
+            setSh(masterGated, 0xE6, 0);
+            setSh(vcaGated, 0xE0, 0);
+            float l = 0.0f, r = 0.0f, rL = 0.0f, rR = 0.0f;
+            for (int i = 0; i < 48000; ++i) {
+                masterGated.renderSample(l, r);
+                vcaGated.renderSample(rL, rR);
+            }
+            setSh(masterGated, 0xE6, 4095);
+            setSh(vcaGated, 0xE0, 4095);
+            float maxDiff = 0.0f, peak = 0.0f;
+            for (int i = 0; i < 480; ++i) {
+                masterGated.renderSample(l, r);
+                vcaGated.renderSample(rL, rR);
+                maxDiff = std::max(maxDiff, std::abs(l - rL));
+                peak = std::max(peak, std::abs(l));
+            }
+            std::printf("  VCA reopen after 1 s closed: peak=%.4f maxDiff=%.6f\n", peak, maxDiff);
+            check(peak > 0.01f && maxDiff < 1.0e-5f,
+                  "Closed VCA keeps VCF and HPF running (onset matches master-gated reference)");
+        }
+
         // Regression JX8P-002: BBD chorus pre/post 4-pole LPF, dry-path independence, SR sweep, reset
         {
             jx8p::JX8PAnalog chAn;
