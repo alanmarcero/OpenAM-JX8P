@@ -58,7 +58,19 @@ void JX8PAnalog::updateCoefficients() noexcept {
     const double invSr = 1.0 / sr;
     shAlpha_ = float(1.0 - std::exp(-1.0 / (0.0008 * sr)));
     chorusWetAlpha_ = float(1.0 - std::exp(-1.0 / (0.015 * sr)));
-    bbdAlpha_ = float(1.0 - std::exp(-2.0 * kPi * 10500.0 * invSr));
+    // 4th-order Butterworth pre-AA and post-reconstruction LPF for MN3009 BBD (~10.16-12.80 kHz Nyquist)
+    const double bbdFc = std::min(9000.0, sr * 0.44);
+    const double g = std::tan(kPi * bbdFc * invSr);
+    constexpr double kQ1Inv = 1.8477590650225735; // 1 / 0.5411961
+    constexpr double kQ2Inv = 0.7653668647301795; // 1 / 1.3065630
+    const double a1_1 = 1.0 / (1.0 + g * (g + kQ1Inv));
+    const double a1_2 = 1.0 / (1.0 + g * (g + kQ2Inv));
+    bbdLpf_.a1_1 = float(a1_1);
+    bbdLpf_.a2_1 = float(g * a1_1);
+    bbdLpf_.a3_1 = float(g * g * a1_1);
+    bbdLpf_.a1_2 = float(a1_2);
+    bbdLpf_.a2_2 = float(g * a1_2);
+    bbdLpf_.a3_2 = float(g * g * a1_2);
     dcR_ = float(std::exp(-2.0 * kPi * 10.0 * invSr));
     noiseSrScale_ = float(std::sqrt(sr / 44100.0));
 
@@ -122,7 +134,9 @@ void JX8PAnalog::reset() {
     chorusWritePos_ = 0;
     chorusLfoPhase_ = 0.0;
     chorusWetSm_    = 0.0f;
-    chorusLpL_ = chorusLpR_ = 0.0f;
+    chorusPreLpf_.reset();
+    chorusPostLpfL_.reset();
+    chorusPostLpfR_.reset();
     dcInL_ = dcOutL_ = dcInR_ = dcOutR_ = 0.0f;
     std::memset(scopeBuf_, 0, sizeof(scopeBuf_));
     scopeWritePos_ = 0;
@@ -364,6 +378,21 @@ float JX8PAnalog::renderOsc(double phase, double dt, Wave wf, uint32_t& lfsr,
     return 0.0f;
 }
 
+float JX8PAnalog::stepBbdLpf4(BbdLpf4& st, float x) const noexcept {
+    const float v3_1 = x - st.s2;
+    const float v1_1 = bbdLpf_.a1_1 * st.s1 + bbdLpf_.a2_1 * v3_1;
+    const float v2_1 = st.s2 + bbdLpf_.a2_1 * st.s1 + bbdLpf_.a3_1 * v3_1;
+    st.s1 = flushDenormal(2.0f * v1_1 - st.s1);
+    st.s2 = flushDenormal(2.0f * v2_1 - st.s2);
+
+    const float v3_2 = v2_1 - st.s4;
+    const float v1_2 = bbdLpf_.a1_2 * st.s3 + bbdLpf_.a2_2 * v3_2;
+    const float v2_2 = st.s4 + bbdLpf_.a2_2 * st.s3 + bbdLpf_.a3_2 * v3_2;
+    st.s3 = flushDenormal(2.0f * v1_2 - st.s3);
+    st.s4 = flushDenormal(2.0f * v2_2 - st.s4);
+    return v2_2;
+}
+
 void JX8PAnalog::renderSample(float& outL, float& outR) {
     const double invSr = 1.0 / sampleRate_;
     const float shAlpha = shAlpha_;
@@ -486,9 +515,10 @@ void JX8PAnalog::renderSample(float& outL, float& outR) {
         float osc2 = renderOsc(vs.phase2, dt2, wf2, vs.lfsr, synced && wf2 != Wave::Noise, maxLook2) + syncCorr;
 
         // Verified Manual p. 15 & Service Manual p. 28: SYNC 2 engages SYNC + METAL (XMOD) together
+        // Unipolar positive-half AM preserves the DCO-2 carrier alongside AM sidebands.
         if (xmod == XMod::Sync2 || xmod == XMod::CrossMod) {
-            const float ring = osc1 * osc2 * 1.45f;
-            osc2 = fastTanhF(ring + osc2 * 0.18f);
+            const float mod = std::clamp(osc1, 0.0f, 1.0f);
+            osc2 = fastTanhF(osc2 * mod);
         }
 
         float mixed = (osc1 * mix1Sm_ + osc2 * vs.mix2Sm) * 0.46f;
@@ -560,53 +590,61 @@ void JX8PAnalog::renderSample(float& outL, float& outR) {
         voiceSum += fastTanhF(y4 * 1.15f) * vcaGain;
     }
 
-    const float mono = fastTanhF(voiceSum * (masterSm_ * 0.72f));
+    const float dryMono = voiceSum * (masterSm_ * 0.72f);
 
     // Roland MN3009 (256-stage BBD) + MN3101 (clock driver) Stereo Analog Chorus
     const ChorusMode cm = getChorusMode();
     const float targetWet = (cm == ChorusMode::Off) ? 0.0f : (cm == ChorusMode::Chorus1 ? 0.52f : 0.60f);
     chorusWetSm_ += (targetWet - chorusWetSm_) * chorusWetAlpha_;
 
-    chorusBuf_[chorusWritePos_] = mono;
+    // Dedicated chorus-only input limiter (no compander on JX-8P) + pre-BBD anti-aliasing LPF
+    const float chorusIn = fastTanhF(dryMono);
+    chorusBuf_[chorusWritePos_] = stepBbdLpf4(chorusPreLpf_, chorusIn);
 
     // Anti-phase triangle LFO (IC26/IC65: Chorus I ~0.48 Hz, Chorus II ~0.88 Hz)
     const double lfoHz = (cm == ChorusMode::Chorus2) ? 0.88 : 0.48;
     chorusLfoPhase_ += lfoHz * invSr;
     if (chorusLfoPhase_ >= 1.0) chorusLfoPhase_ -= 1.0;
 
+    float wetOutL = 0.0f;
+    float wetOutR = 0.0f;
     if (cm != ChorusMode::Off || chorusWetSm_ > 1.0e-6f) {
         const double tri = (chorusLfoPhase_ < 0.5) ? (chorusLfoPhase_ * 4.0 - 1.0) : (3.0 - chorusLfoPhase_ * 4.0);
         const double depthMs  = (cm == ChorusMode::Chorus2) ? 2.45 : 1.75;
         const double centerMs = (cm == ChorusMode::Chorus2) ? 3.85 : 3.25;
         constexpr int kChorusMask = kChorusBufSize - 1;
         auto readDelay = [&](double delayMs) -> float {
-            const double delaySamps = std::clamp(delayMs * 0.001 * sampleRate_, 1.0, double(kChorusBufSize - 3));
+            const double delaySamps = std::clamp(delayMs * 0.001 * sampleRate_, 2.0, double(kChorusBufSize - 4));
             double readPos = double(chorusWritePos_) - delaySamps;
             while (readPos < 0.0) readPos += double(kChorusBufSize);
             const int ip = int(readPos);
-            const int i0 = ip & kChorusMask;
-            const int i1 = (i0 + 1) & kChorusMask;
-            const float frac = float(readPos - double(ip));
-            return chorusBuf_[i0] + frac * (chorusBuf_[i1] - chorusBuf_[i0]);
+            const float t = float(readPos - double(ip));
+            const float y0 = chorusBuf_[(ip - 1) & kChorusMask];
+            const float y1 = chorusBuf_[ip & kChorusMask];
+            const float y2 = chorusBuf_[(ip + 1) & kChorusMask];
+            const float y3 = chorusBuf_[(ip + 2) & kChorusMask];
+            const float c1 = 0.5f * (y2 - y0);
+            const float c2 = y0 - 2.5f * y1 + 2.0f * y2 - 0.5f * y3;
+            const float c3 = 0.5f * (y3 - y0) + 1.5f * (y1 - y2);
+            return ((c3 * t + c2) * t + c1) * t + y1;
         };
-        const float wetL = readDelay(centerMs + depthMs * tri);
-        const float wetR = readDelay(centerMs - depthMs * tri);
-        chorusLpL_ += (wetL - chorusLpL_) * bbdAlpha_;
-        chorusLpR_ += (wetR - chorusLpR_) * bbdAlpha_;
+        wetOutL = stepBbdLpf4(chorusPostLpfL_, readDelay(centerMs + depthMs * tri));
+        wetOutR = stepBbdLpf4(chorusPostLpfR_, readDelay(centerMs - depthMs * tri));
+    } else {
+        chorusPostLpfL_.reset();
+        chorusPostLpfR_.reset();
     }
 
     chorusWritePos_ = (chorusWritePos_ + 1) & (kChorusBufSize - 1);
 
     const float dryGain = 1.0f - chorusWetSm_ * 0.25f;
-    const float l = mono * dryGain + chorusLpL_ * chorusWetSm_;
-    const float r = mono * dryGain + chorusLpR_ * chorusWetSm_;
+    const float l = dryMono * dryGain + wetOutL * chorusWetSm_;
+    const float r = dryMono * dryGain + wetOutR * chorusWetSm_;
 
     const float yL = l - dcInL_ + dcR_ * dcOutL_;
     dcInL_ = l; dcOutL_ = flushDenormal(yL);
     const float yR = r - dcInR_ + dcR_ * dcOutR_;
     dcInR_ = r; dcOutR_ = flushDenormal(yR);
-    chorusLpL_ = flushDenormal(chorusLpL_);
-    chorusLpR_ = flushDenormal(chorusLpR_);
 
     outL = std::clamp(yL, -1.0f, 1.0f);
     outR = std::clamp(yR, -1.0f, 1.0f);

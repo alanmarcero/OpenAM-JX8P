@@ -231,12 +231,22 @@ void JX8PStandaloneEngine::pushStaticToneRegisters() {
     writeSh(0xE7u, uint16_t(4095u - vcaL)); // Active-low VCA level
 }
 
+static float lerpCurveByte(float x, float x0, float y0, float x1, float y1) noexcept {
+    return (y0 + (y1 - y0) * ((x - x0) / (x1 - x0))) * (1.0f / 255.0f);
+}
+
 float JX8PStandaloneEngine::velocityScale(float vel01, int dynStep) const noexcept {
-    const float v = std::clamp(vel01, 0.0f, 1.0f);
+    // Hardware piecewise-linear breakpoints for Dynamics 1/2/3 (normalized 0..255 -> 0..1).
+    const float x = std::clamp(vel01, 0.0f, 1.0f) * 127.0f;
     if (dynStep <= 0) return 1.0f;
-    if (dynStep == 1) return 0.50f + 0.50f * v;
-    if (dynStep == 2) return 0.22f + 0.78f * v;
-    return 0.05f + 0.95f * v * v;
+    if (dynStep == 1) {
+        if (x <= 96.0f) return lerpCurveByte(x, 0.0f, 96.0f, 96.0f, 192.0f);
+        return lerpCurveByte(x, 96.0f, 192.0f, 127.0f, 255.0f);
+    }
+    if (dynStep == 2) return lerpCurveByte(x, 0.0f, 0.0f, 127.0f, 255.0f);
+    if (x <= 63.0f) return lerpCurveByte(x, 0.0f, 8.0f, 63.0f, 64.0f);
+    if (x <= 111.0f) return lerpCurveByte(x, 63.0f, 64.0f, 111.0f, 162.0f);
+    return lerpCurveByte(x, 111.0f, 162.0f, 127.0f, 255.0f);
 }
 
 double JX8PStandaloneEngine::envKeyFollowScale(int midiNote, int kfStep) noexcept {

@@ -139,21 +139,33 @@ private:
 
     // Roland MN3009 + MN3101 Stereo BBD Chorus state (4096 samples covers up to 384 kHz)
     static constexpr int kChorusBufSize = 4096;
+    struct BbdLpf4 {
+        float s1 = 0.0f, s2 = 0.0f;
+        float s3 = 0.0f, s4 = 0.0f;
+        void reset() noexcept { s1 = s2 = s3 = s4 = 0.0f; }
+    };
+    struct BbdLpf4Coeffs {
+        float a1_1 = 0.0f, a2_1 = 0.0f, a3_1 = 0.0f;
+        float a1_2 = 0.0f, a2_2 = 0.0f, a3_2 = 0.0f;
+    };
     float chorusBuf_[kChorusBufSize]{};
     int   chorusWritePos_ = 0;
     double chorusLfoPhase_ = 0.0;
     float chorusWetSm_ = 0.0f;
-    float chorusLpL_ = 0.0f, chorusLpR_ = 0.0f;
+    BbdLpf4 chorusPreLpf_{};
+    BbdLpf4 chorusPostLpfL_{};
+    BbdLpf4 chorusPostLpfR_{};
+    BbdLpf4Coeffs bbdLpf_{};
 
     // Precomputed sample-rate filter coefficients (zero per-sample std::exp)
     float shAlpha_ = 0.025f;
     float chorusWetAlpha_ = 0.0014f;
-    float bbdAlpha_ = 0.75f;
     float dcR_ = 0.9987f;
     float noiseSrScale_ = 1.0f;
     float hpfAlpha_[4]{ 0.0f, 0.990f, 0.971f, 0.914f };
 
     void updateCoefficients() noexcept;
+    float stepBbdLpf4(BbdLpf4& st, float x) const noexcept;
 
     // Output DC blocker
     float dcInL_ = 0.0f, dcOutL_ = 0.0f;

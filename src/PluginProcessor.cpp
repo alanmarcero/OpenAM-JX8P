@@ -37,11 +37,11 @@ void setParamSynced(juce::AudioProcessorValueTreeState& apvts, const juce::Strin
 }
 
 bool isValidCpuARom(const uint8_t* d, size_t n) noexcept {
-    return d != nullptr && n == 16384 && d[0x3FFE] == 0xC0 && d[0x3FFF] == 0x00;
+    return jx8p::JX8PBoard::isValidCpuARom(d, n);
 }
 
 bool isValidCpuBRom(const uint8_t* d, size_t n) noexcept {
-    return d != nullptr && n == 8192 && d[0x0000] == 0x21;
+    return jx8p::JX8PBoard::isValidCpuBRom(d, n);
 }
 
 juce::String inferNativeCategory(const juce::String& name) {
