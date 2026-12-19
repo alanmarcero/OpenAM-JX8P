@@ -718,6 +718,26 @@ int runComprehensiveTests() {
         std::printf("    (%s: note-off and pedal-up sent while bypassed: played peak %.4f, tail peak %.6f)\n", mode, susPlayed, susTail);
         check(susPlayed > 0.01f && susTail < 1e-4f, pass == 0 ? "Standalone: a sustained note whose note-off and pedal-up came while bypassed releases"
                                                               : "ROM: a sustained note whose note-off and pedal-up came while bypassed releases");
+
+        // A key-up must not be lost when the UI command queue fills while another thread holds the board lock
+        {
+            std::promise<void> lockedReady;
+            std::thread holder([&]() {
+                auto lk = proc.acquireBoardLockForTest();
+                lockedReady.set_value();
+                std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            });
+            lockedReady.get_future().wait();
+            proc.sendLocalKey(60, 100);
+            for (int i = 0; i < 300; ++i) proc.sendLocalKey(61, 0);
+            proc.sendLocalKey(60, 0);
+            holder.join();
+        }
+        pumpBlocksPeak(proc, 2 * 48000 / 256);
+        const float uiTail = pumpBlocksPeak(proc, 24000 / 256);
+        std::printf("    (%s: key-up queued behind 300 UI commands while the lock was busy: tail peak %.6f)\n", mode, uiTail);
+        check(uiTail < 1e-4f, pass == 0 ? "Standalone: a full UI command queue does not drop a key-up"
+                                        : "ROM: a full UI command queue does not drop a key-up");
     }
 
     tmpRoot.deleteRecursively();
