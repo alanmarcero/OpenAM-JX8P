@@ -299,6 +299,33 @@ int main() {
         check(onset >= 4013 && onset <= 4015 && maxDiff == 0.0f, "A note starts at its own sample for any block size");
     }
 
+    // 13) Regression JX8P-014: TUNE and FINE play the v2.1 firmware pitch (values from a firmware sweep)
+    {
+        auto pitchCents = [](int byte, int value, int note) {
+            auto tone = JX8PSysex::makeInitTone();
+            tone[size_t(byte)] = uint8_t(value);
+            JX8PStandaloneEngine e;
+            e.setSampleRate(48000.0);
+            e.loadTone59(tone, 2, 0);
+            e.noteOn(note, 100);
+            std::vector<float> l(64), r(64);
+            e.processAudio(l.data(), r.data(), 64, 1.0f);
+            const double f1 = 1.0e6 / e.analog().getPitDivider(0, 0);
+            const double f2 = 1.0e6 / e.analog().getPitDivider(0, 1) * (1.0 - 1.0 / 102.0);
+            if (byte == 20) return 1200.0 * std::log2(f2 / f1);
+            return 1200.0 * std::log2(f1 / (440.0 * std::pow(2.0, (note - 69) / 12.0)));
+        };
+        const int tuneVals[] = { 0, 7, 8, 24, 31, 56, 64, 71, 72, 96, 103, 120, 127 };
+        const int tuneSemi[] = { -12, -12, -11, -7, -7, 0, 0, 0, 1, 7, 7, 12, 12 };
+        const int fineVals[] = { 0, 44, 47, 48, 64, 76, 80, 124, 127 };
+        const double fineCents[] = { -51.15, -16.26, -13.88, -0.67, -0.67, -0.67, 11.50, 45.69, 48.04 };
+        double worst = 0.0;
+        for (size_t i = 0; i < 13; ++i) worst = std::max(worst, std::abs(pitchCents(13, tuneVals[i], 60) - 100.0 * tuneSemi[i]));
+        for (size_t i = 0; i < 9; ++i) worst = std::max(worst, std::abs(pitchCents(20, fineVals[i], 36) - fineCents[i]));
+        std::printf("  TUNE/FINE vs firmware at detent edges: worst error %.2f cents\n", worst);
+        check(worst < 0.5, "DCO TUNE and FINE match the v2.1 firmware at every detent edge");
+    }
+
     std::printf("=== test_jx8p_standalone: %s (%d failures) ===\n", gFails == 0 ? "PASS" : "FAIL", gFails);
     return gFails == 0 ? 0 : 1;
 }
