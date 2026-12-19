@@ -78,8 +78,7 @@ void JX8PAnalog::updateCoefficients() noexcept {
     static constexpr double kHpfHz[4] = { 0.0, 72.1, 225.8, 720.5 };
     hpfAlpha_[0] = 0.0f;
     for (int s = 1; s < 4; ++s) {
-        const double rc = 1.0 / (2.0 * kPi * kHpfHz[s]);
-        hpfAlpha_[s] = float(rc / (rc + invSr));
+        hpfAlpha_[s] = float(std::exp(-2.0 * kPi * kHpfHz[s] * invSr));
     }
     for (int v = 0; v < 6; ++v) voices_[v].cachedVcfSm = -1.0f;
 }
@@ -581,7 +580,8 @@ void JX8PAnalog::renderSample(float& outL, float& outR) {
         hpfPrevOut_ = 0.0f;
     }
     if (hpfStep > 0) {
-        const float hp = hpfAlpha * (hpfPrevOut_ + voiceSum - hpfPrevIn_);
+        // Input gain (1 + alpha) / 2 gives the unity passband of R87/R83 and R87/R85
+        const float hp = hpfAlpha * hpfPrevOut_ + 0.5f * (1.0f + hpfAlpha) * (voiceSum - hpfPrevIn_);
         hpfPrevIn_  = voiceSum;
         hpfPrevOut_ = flushDenormal(hp);
         voiceSum = hp;
