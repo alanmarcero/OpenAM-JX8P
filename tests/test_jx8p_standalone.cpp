@@ -268,6 +268,37 @@ int main() {
         check(peak > 0.01f && maxDiff == 0.0f, "Standalone output does not depend on the host block size");
     }
 
+    // 12) Regression JX8P-013: a note at an off-grid sample starts at that sample, for any block size
+    {
+        auto tone = allTones[0];
+        tone[52] = 0;   // ENV2 attack: fastest
+        tone[54] = 127; // ENV2 sustain: full
+        tone[58] = 127; // VCA follows ENV2
+        auto render = [&](int blockSize) {
+            JX8PStandaloneEngine e;
+            e.setSampleRate(48000.0);
+            e.loadTone59(tone, 2, 0);
+            std::vector<float> l(8000), r(8000);
+            auto run = [&](int from, int to) {
+                for (int p = from; p < to; p += blockSize) e.processAudio(l.data() + p, r.data() + p, std::min(blockSize, to - p), 1.0f);
+            };
+            run(0, 4013);
+            e.noteOn(60, 100);
+            run(4013, 8000);
+            return l;
+        };
+        const auto ref = render(512);
+        int onset = 0;
+        while (onset < 8000 && std::abs(ref[size_t(onset)]) < 1.0e-6f) ++onset;
+        float maxDiff = 0.0f;
+        for (int bs : { 1, 37 }) {
+            const auto out = render(bs);
+            for (size_t i = 0; i < ref.size(); ++i) maxDiff = std::max(maxDiff, std::abs(out[i] - ref[i]));
+        }
+        std::printf("  Note-on at sample 4013: output starts at %d, block size 1/37 vs 512 max diff=%.6f\n", onset, maxDiff);
+        check(onset >= 4013 && onset <= 4015 && maxDiff == 0.0f, "A note starts at its own sample for any block size");
+    }
+
     std::printf("=== test_jx8p_standalone: %s (%d failures) ===\n", gFails == 0 ? "PASS" : "FAIL", gFails);
     return gFails == 0 ? 0 : 1;
 }

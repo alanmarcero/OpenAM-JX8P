@@ -341,6 +341,7 @@ int JX8PStandaloneEngine::allocatePolyVoice(int midiNote, bool reuseSameNote) {
 }
 
 void JX8PStandaloneEngine::noteOn(int midiNote, int velocity) {
+    noteEventPending_ = true;
     if (velocity <= 0) {
         noteOff(midiNote);
         return;
@@ -410,6 +411,7 @@ void JX8PStandaloneEngine::noteOn(int midiNote, int velocity) {
 }
 
 void JX8PStandaloneEngine::noteOff(int midiNote) {
+    noteEventPending_ = true;
     const int note = std::clamp(midiNote, 0, 127);
 
     // Solo modes: pop note stack and return to previous held note if present
@@ -660,10 +662,12 @@ void JX8PStandaloneEngine::processAudio(float* outL, float* outR, int numSamples
     constexpr int kControlBlock = 32;
     int pos = 0;
     while (pos < numSamples) {
-        // Keep the control grid across calls so the host block size cannot change the output
-        if (controlLeft_ == 0) {
-            stepControlTick(double(kControlBlock) / sampleRate_);
+        // Keep the control grid across calls so the host block size cannot change the output.
+        // A note event starts a new tick at its own sample. That tick steps the time since the last tick.
+        if (controlLeft_ == 0 || noteEventPending_) {
+            stepControlTick(double(kControlBlock - controlLeft_) / sampleRate_);
             controlLeft_ = kControlBlock;
+            noteEventPending_ = false;
         }
         const int n = std::min(controlLeft_, numSamples - pos);
         for (int s = 0; s < n; ++s) {

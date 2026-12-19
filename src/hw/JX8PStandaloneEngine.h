@@ -159,6 +159,7 @@ private:
     double editDisplayHoldSec_ = 0.0;
     double ledBlinkPhaseSec_ = 0.0;
     int controlLeft_ = 0;
+    bool noteEventPending_ = false;
 };
 
 } // namespace jx8p
