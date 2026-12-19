@@ -652,6 +652,46 @@ int runComprehensiveTests() {
         ed.reset();
     }
 
+    // Stuck notes, in standalone mode and, with OPENJX8P_TEST_ROM_DIR set, in ROM mode
+    for (int pass = 0; pass < 2; ++pass) {
+        const char* romDir = std::getenv("OPENJX8P_TEST_ROM_DIR");
+        if (pass == 1 && romDir == nullptr) break;
+        const char* mode = pass == 0 ? "standalone" : "ROM";
+        OpenJX8PProcessor proc;
+        proc.setTestStorageRoot(tmpRoot);
+        proc.setPlayConfigDetails(0, 2, 48000.0, 64);
+        proc.prepareToPlay(48000.0, 64);
+        if (pass == 1) check(proc.loadRomFromFile(juce::File(romDir)), "Stuck-note checks load the ROMs");
+        proc.initPatch();
+        juce::AudioBuffer<float> buf(2, 64);
+
+        // A block that misses the board lock (for example while the host saves state) must keep its note-off
+        juce::MidiBuffer lockOn;
+        lockOn.addEvent(juce::MidiMessage::noteOn(1, 60, juce::uint8(100)), 7);
+        const float lockPlayed = pumpBlocksPeak(proc, 40, &lockOn);
+        {
+            std::promise<void> lockedReady;
+            std::promise<void> releaseLock;
+            auto releaseFut = releaseLock.get_future();
+            std::thread holder([&]() {
+                auto lk = proc.acquireBoardLockForTest();
+                lockedReady.set_value();
+                releaseFut.wait();
+            });
+            lockedReady.get_future().wait();
+            juce::MidiBuffer lockOff;
+            lockOff.addEvent(juce::MidiMessage::noteOff(1, 60), 7);
+            proc.processBlock(buf, lockOff);
+            releaseLock.set_value();
+            holder.join();
+        }
+        pumpBlocksPeak(proc, 2 * 48000 / 256);
+        const float lockTail = pumpBlocksPeak(proc, 24000 / 256);
+        std::printf("    (%s: note-off sent while the board lock was busy: played peak %.4f, tail peak %.6f)\n", mode, lockPlayed, lockTail);
+        check(lockPlayed > 0.01f && lockTail < 1e-4f, pass == 0 ? "Standalone: a note-off sent while the board lock is busy still releases the note"
+                                                                : "ROM: a note-off sent while the board lock is busy still releases the note");
+    }
+
     tmpRoot.deleteRecursively();
     std::printf("=== OpenAM-JX8P Verification: %s (%d failures) ===\n",
                 gFails == 0 ? "PASS" : "FAIL", gFails);

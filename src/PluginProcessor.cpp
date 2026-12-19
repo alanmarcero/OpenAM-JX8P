@@ -284,6 +284,7 @@ void OpenJX8PProcessor::prepareToPlay(double sampleRate, int) {
         midiClockPhase_ = 0.0;
         hostWasPlaying_ = false;
     }
+    deferredMidi_.ensureSize(4096);
     setLatencySamples(latency);
 }
 
@@ -954,6 +955,8 @@ void OpenJX8PProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
     std::unique_lock<std::mutex> lock(boardMutex_, std::try_to_lock);
     if (!lock.owns_lock()) {
         // Bug #3: never leak unconsumed input MIDI back to host output on try_to_lock miss.
+        // Keep it for the next block instead, since a dropped note-off leaves the note stuck.
+        for (const auto metadata : midiMessages) deferredMidi_.addEvent(metadata.data, metadata.numBytes, 0);
         midiMessages.clear();
         return;
     }
@@ -984,6 +987,9 @@ void OpenJX8PProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
         }
         standalone_.processAudio(outL + start, outR + start, count, 1.0f);
     };
+
+    for (const auto metadata : deferredMidi_) sendMidiToActiveEngineLocked(metadata.getMessage(), rt);
+    deferredMidi_.clear();
 
     int cursor = 0;
     for (const auto metadata : midiMessages) {
