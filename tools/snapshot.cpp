@@ -211,6 +211,46 @@ int runComprehensiveTests() {
             wavFile.deleteFile();
         }
 
+        // 5b) Master volume glides, so a change does not step at the block edge
+        {
+            auto gainCurve = [&](int blockSize) {
+                OpenJX8PProcessor ref, gained;
+                OpenJX8PProcessor* procs[2] = { &ref, &gained };
+                std::vector<float> out[2];
+                for (int k = 0; k < 2; ++k) {
+                    auto& p = *procs[k];
+                    p.setTestStorageRoot(tmpRoot);
+                    p.setPlayConfigDetails(0, 2, 48000.0, blockSize);
+                    p.prepareToPlay(48000.0, blockSize);
+                    juce::AudioBuffer<float> buf(2, blockSize);
+                    for (int start = 0; start < 8192; start += blockSize) {
+                        if (k == 1 && start == 2048) {
+                            auto* mv = p.apvts.getParameter("master_volume");
+                            mv->setValueNotifyingHost(mv->convertTo0to1(0.5f));
+                        }
+                        juce::MidiBuffer midi;
+                        if (start == 0) midi.addEvent(juce::MidiMessage::noteOn(1, 60, juce::uint8(100)), 0);
+                        buf.clear();
+                        p.processBlock(buf, midi);
+                        out[k].insert(out[k].end(), buf.getReadPointer(0), buf.getReadPointer(0) + blockSize);
+                    }
+                }
+                std::vector<float> gain;
+                for (size_t i = 0; i < out[0].size(); ++i)
+                    gain.push_back(std::abs(out[0][i]) > 1.0e-3f ? out[1][i] / out[0][i] : (gain.empty() ? 1.0f : gain.back()));
+                return gain;
+            };
+            const auto g256 = gainCurve(256);
+            const auto g64 = gainCurve(64);
+            float maxStep = 0.0f, maxDiff = 0.0f;
+            for (size_t i = 1; i < g256.size(); ++i) maxStep = std::max(maxStep, std::abs(g256[i] - g256[i - 1]));
+            for (size_t i = 0; i < g256.size(); ++i) maxDiff = std::max(maxDiff, std::abs(g256[i] - g64[i]));
+            std::printf("  Master volume 1.0 -> 0.5: max gain step %.4f, end gain %.3f, block 64 vs 256 diff %.6f\n",
+                        maxStep, g256.back(), maxDiff);
+            check(maxStep < 0.01f && std::abs(g256.back() - 0.5f) < 0.01f && maxDiff < 1.0e-4f,
+                  "Master volume glides with no step at the block edge, for any block size");
+        }
+
         // 6) Bug #8: ROM-less Undo/Redo/A-B/State Recall preserves restored patches (never wiped by defVal!)
         {
             proc.selectBankAndSlot("preset_a", 0); // Piano 1
