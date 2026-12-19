@@ -11,7 +11,7 @@ namespace jx8p {
  *   - uPD8155H Port A/B/C digital control latches & fine-tune timer
  *   - 12-bit DAC + 5x CD4051 Sample-and-Hold analog multiplexers (36 hold capacitors)
  *   - 6x Dual-DCO analog waveshapers (Saw, Square, Narrow Pulse, Noise, Sync 1/2, XMOD)
- *   - 6x 4-step RC High-Pass Filter + Roland IR3R05 24 dB/oct ZDF OTA Low-Pass Filter + VCA
+ *   - 6x Roland IR3R05 24 dB/oct ZDF OTA Low-Pass Filter + VCA, then a 4-step RC High-Pass Filter on the voice sum
  *   - Roland MN3009 + MN3101 Stereo BBD Analog Chorus (Off / I / II)
  */
 class JX8PAnalog {
@@ -93,10 +93,6 @@ private:
         float vcfSm  = 0.5f;
         float vcaSm  = 0.0f;
 
-        // 1-pole RC HPF state
-        float hpfPrevIn  = 0.0f;
-        float hpfPrevOut = 0.0f;
-
         // IR3R05 4-pole ZDF OTA ladder filter states
         float s1 = 0.0f, s2 = 0.0f, s3 = 0.0f, s4 = 0.0f;
 
@@ -166,6 +162,9 @@ private:
 
     void updateCoefficients() noexcept;
     float stepBbdLpf4(BbdLpf4& st, float x) const noexcept;
+
+    // IC50/IC58 1-pole RC HPF state on the summed voice output
+    float hpfPrevIn_ = 0.0f, hpfPrevOut_ = 0.0f;
 
     // Output DC blocker
     float dcInL_ = 0.0f, dcOutL_ = 0.0f;

@@ -40,7 +40,7 @@ All addresses, port pins, lookup tables, and protocols below were verified direc
                                   v
   +---------------------------------------------------------------+
   |  6-Voice Analog Board                                         |
-  |  6x (2x DCO + Sync/XMOD + Mixer + 4-step HPF + IR3R05 VCF/VCA)|
+  |  6x (2x DCO + Sync/XMOD + Mixer + IR3R05 VCF/VCA) + 4-step HPF|
   |  -> Roland MN3009/MN3101 Stereo BBD Chorus (Off / I / II)     |
   +---------------------------------------------------------------+
 ```
