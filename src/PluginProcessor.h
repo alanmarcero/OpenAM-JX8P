@@ -339,6 +339,7 @@ private:
     juce::MemoryBlock clipboardBlock_;
 
     suite::SpscRing<UiCmd, 256> uiCmdFifo_;
+    juce::MidiBuffer deferredMidi_; // MIDI from blocks that missed boardMutex_, played at the next block
     mutable suite::TripleBuffer<JX8PUiSnapshotPod> snapPodBuf_;
 
     std::atomic<float> peakL_{ 0.0f };
