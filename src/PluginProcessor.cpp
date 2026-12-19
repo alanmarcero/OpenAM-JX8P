@@ -997,9 +997,12 @@ void OpenJX8PProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
     if (cursor < numSamples) renderSlice(cursor, numSamples - cursor);
 
     // Apply unified master_volume strictly ONCE before SafetyLimiter.
+    // It glides for 10 ms, so a change does not step at the block edge.
+    const float gainK = masterGainSm_ < 0.0f ? 1.0f : 1.0f - std::exp(-1.0f / (0.01f * float(sampleRate_)));
     for (int i = 0; i < numSamples; ++i) {
-        outL[i] *= masterGain;
-        if (outR != outL) outR[i] *= masterGain;
+        masterGainSm_ += (masterGain - masterGainSm_) * gainK;
+        outL[i] *= masterGainSm_;
+        if (outR != outL) outR[i] *= masterGainSm_;
     }
 
     safetyLimiter_.setMasterVolumeDb(0.0f);

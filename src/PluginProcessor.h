@@ -370,6 +370,7 @@ private:
     char statusToastBuf_[128]{};
     int toastFramesRemaining_ = 0;
     double sampleRate_ = 48000.0;
+    float masterGainSm_ = -1.0f; // smoothed master_volume, -1 before the first block
     bool hostWasPlaying_ = false;
     double midiClockPhase_ = 0.0;
     float lastCpuPct_ = 0.0f;
