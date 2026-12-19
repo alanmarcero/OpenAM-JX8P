@@ -599,8 +599,9 @@ void JX8PAnalog::renderSample(float& outL, float& outR) {
     const float chorusIn = fastTanhF(dryMono);
     chorusBuf_[chorusWritePos_] = stepBbdLpf4(chorusPreLpf_, chorusIn);
 
-    // Anti-phase triangle LFO (IC26/IC65: Chorus I ~0.48 Hz, Chorus II ~0.88 Hz)
-    const double lfoHz = (cm == ChorusMode::Chorus2) ? 0.88 : 0.48;
+    // Anti-phase triangle LFO (IC26/IC65). The R58/R57 Schmitt trigger and the R60/R61/C62 integrator
+    // give 1.14 Hz. Chorus I turns Q11 on, which shorts R63 and slows the LFO to 0.72 Hz.
+    const double lfoHz = (cm == ChorusMode::Chorus2) ? 1.14 : 0.72;
     chorusLfoPhase_ += lfoHz * invSr;
     if (chorusLfoPhase_ >= 1.0) chorusLfoPhase_ -= 1.0;
 

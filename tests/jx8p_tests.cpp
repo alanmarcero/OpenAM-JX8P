@@ -324,6 +324,47 @@ int main(int argc, char** argv) {
                   "DCO2 clock drops 1 pulse per 8155 timer count");
         }
 
+        // Regression JX8P-010: chorus LFO rate from IC26 (Service Manual p. 28). The R58/R57 Schmitt trigger and
+        // the R60/R61/C62 integrator give 1.14 Hz with Q11 off (Chorus II) and 0.72 Hz with Q11 on (Chorus I).
+        {
+            jx8p::JX8PAnalog lfoAn;
+            auto measureLfoHz = [&](uint8_t portB) {
+                setupAnalogVoice(lfoAn, 48000.0, 10000, 10000, portB, 0x2D);
+                // VCF at 99 Hz makes the 99 Hz DCO2 saw almost a sine
+                lfoAn.writeMuxSelect(0xD8);
+                lfoAn.writeDac12(uint8_t((1007 & 0x0F) << 4), uint8_t(1007 >> 4));
+                lfoAn.writeShStrobe(true);
+                lfoAn.writeShStrobe(false);
+                // R - L removes the dry path. It is 0 when the anti-phase LFOs cross, 2 times per cycle.
+                std::vector<double> rms;
+                float l = 0.0f, r = 0.0f;
+                for (int w = 0; w < 1000; ++w) {
+                    double acc = 0.0;
+                    for (int i = 0; i < 480; ++i) {
+                        lfoAn.renderSample(l, r);
+                        acc += double(r - l) * double(r - l);
+                    }
+                    rms.push_back(std::sqrt(acc / 480.0));
+                }
+                const double peak = *std::max_element(rms.begin(), rms.end());
+                int count = 0, first = -1, last = -1;
+                for (int w = 1; w + 1 < 1000; ++w) {
+                    if (rms[size_t(w)] < 0.3 * peak && rms[size_t(w)] <= rms[size_t(w - 1)] && rms[size_t(w)] < rms[size_t(w + 1)]
+                        && (last < 0 || w - last > 20)) {
+                        if (first < 0) first = w;
+                        last = w;
+                        ++count;
+                    }
+                }
+                return double(count - 1) / (2.0 * 0.01 * double(last - first));
+            };
+            const double chorus1Hz = measureLfoHz(0x02);
+            const double chorus2Hz = measureLfoHz(0x82);
+            std::printf("  Chorus LFO: I=%.3f Hz II=%.3f Hz (want 0.72, 1.14)\n", chorus1Hz, chorus2Hz);
+            check(std::abs(chorus1Hz - 0.72) < 0.02 && std::abs(chorus2Hz - 1.14) < 0.03,
+                  "Chorus LFO runs at 0.72 Hz (I) and 1.14 Hz (II)");
+        }
+
         // Regression JX8P-004: the VCA follows the VCF. A closed VCA must not freeze VCF state.
         {
             jx8p::JX8PAnalog masterGated, vcaGated;
