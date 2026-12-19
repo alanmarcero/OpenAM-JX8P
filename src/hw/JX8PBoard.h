@@ -189,6 +189,7 @@ private:
 
     double sampleRate_ = 48000.0;
     double cpuCycleAccum_ = 0.0;
+    int subBlockLeft_ = 0;
     int cpuADebt_ = 0;
     int cpuBDebt_ = 0;
     int    irq1CycleCounter_ = 0;

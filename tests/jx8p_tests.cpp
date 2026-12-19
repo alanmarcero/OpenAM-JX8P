@@ -156,6 +156,29 @@ int main(int argc, char** argv) {
     check(board.cpuA().trapCount == 0 && board.cpuB().illegalCount == 0,
           "Zero CPU traps or illegal opcodes across entire test run");
 
+    // Regression JX8P-011: the host block size must not change the board output
+    {
+        auto render = [&](int blockSize) {
+            jx8p::JX8PBoard b;
+            b.setSampleRate(48000.0);
+            b.loadRoms(romA.data(), romA.size(), romB.data(), romB.size());
+            b.runMilliseconds(300.0);
+            b.sendMidiNoteOn(0, 60, 100);
+            std::vector<float> l(24000), r(24000);
+            for (int p = 0; p < 24000; p += blockSize) b.processAudio(l.data() + p, r.data() + p, std::min(blockSize, 24000 - p), 1.0f);
+            return l;
+        };
+        const auto ref = render(512);
+        float peak = 0.0f, maxDiff = 0.0f;
+        for (float x : ref) peak = std::max(peak, std::abs(x));
+        for (int bs : { 1, 37, 100 }) {
+            const auto out = render(bs);
+            for (size_t i = 0; i < ref.size(); ++i) maxDiff = std::max(maxDiff, std::abs(out[i] - ref[i]));
+        }
+        std::printf("  Board block size 1/37/100 vs 512: peak=%.4f max diff=%.6f\n", peak, maxDiff);
+        check(peak > 0.01f && maxDiff == 0.0f, "Board output does not depend on the host block size");
+    }
+
     // 10. DSP regressions: 8253 PIT reload 0 -> 65536, IR3R05 high-cutoff ZDF stability (1-G factor)
     {
         jx8p::JX8PAnalog an;
