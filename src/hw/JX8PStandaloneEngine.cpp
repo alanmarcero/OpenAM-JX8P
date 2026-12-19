@@ -552,9 +552,35 @@ void JX8PStandaloneEngine::stepControlTick(double dtSec) {
     const double dco1Clk = rangeStepToDcoClock(dco1Range);
     const double dco2Clk = rangeStepToDcoClock(dco2Range);
 
-    const double dco1TuneSemi = (double(tone_[13]) / 127.0) * 24.0 - 12.0;
-    const double dco2TuneSemi = (double(tone_[19]) / 127.0) * 24.0 - 12.0;
-    const double dco2FineCents = (double(tone_[20]) / 127.0) * 100.0 - 50.0;
+    // TUNE and FINE as the v2.1 firmware plays them, from a sweep of all 128 values.
+    // TUNE steps a semitone every 4 values, with wide detents at -12, -7, 0, +7 and +12.
+    static constexpr int8_t kTuneSemi[128] = {
+        -12, -12, -12, -12, -12, -12, -12, -12, -11, -11, -11, -11, -10, -10, -10, -10,
+        -9, -9, -9, -9, -8, -8, -8, -8, -7, -7, -7, -7, -7, -7, -7, -7,
+        -6, -6, -6, -6, -5, -5, -5, -5, -4, -4, -4, -4, -3, -3, -3, -3,
+        -2, -2, -2, -2, -1, -1, -1, -1, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2,
+        3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 6, 6, 6, 6,
+        7, 7, 7, 7, 7, 7, 7, 7, 8, 8, 8, 8, 9, 9, 9, 9,
+        10, 10, 10, 10, 11, 11, 11, 11, 12, 12, 12, 12, 12, 12, 12, 12
+    };
+    // FINE in cents, with a dead zone from 48 to 79.
+    static constexpr float kFineCents[128] = {
+        -51.15f, -50.38f, -49.60f, -48.82f, -48.04f, -47.26f, -46.48f, -45.70f, -44.92f, -44.14f, -43.25f, -42.47f,
+        -41.69f, -40.91f, -40.12f, -39.34f, -38.56f, -37.77f, -36.99f, -36.21f, -35.42f, -34.64f, -33.85f, -33.07f,
+        -32.17f, -31.38f, -30.60f, -29.81f, -29.02f, -28.23f, -27.45f, -26.66f, -25.87f, -25.08f, -24.29f, -23.50f,
+        -22.71f, -21.92f, -21.02f, -20.23f, -19.43f, -18.64f, -17.85f, -17.06f, -16.26f, -15.47f, -14.68f, -13.88f,
+        -0.67f, -0.67f, -0.67f, -0.67f, -0.67f, -0.67f, -0.67f, -0.67f, -0.67f, -0.67f, -0.67f, -0.67f,
+        -0.67f, -0.67f, -0.67f, -0.67f, -0.67f, -0.67f, -0.67f, -0.67f, -0.67f, -0.67f, -0.67f, -0.67f,
+        -0.67f, -0.67f, -0.67f, -0.67f, -0.67f, -0.67f, -0.67f, -0.67f, 11.50f, 12.30f, 13.11f, 13.80f,
+        14.61f, 15.41f, 16.11f, 16.92f, 17.72f, 18.42f, 19.23f, 20.04f, 20.73f, 21.54f, 22.35f, 23.05f,
+        23.86f, 24.67f, 25.37f, 26.18f, 27.00f, 27.69f, 28.51f, 29.32f, 30.02f, 30.83f, 31.65f, 32.35f,
+        33.16f, 33.98f, 34.68f, 35.50f, 36.32f, 37.02f, 37.83f, 38.65f, 39.47f, 40.17f, 40.99f, 41.81f,
+        42.52f, 43.34f, 44.16f, 44.86f, 45.69f, 46.51f, 47.21f, 48.04f
+    };
+    const double dco1TuneSemi = kTuneSemi[tone_[13] & 0x7F];
+    const double dco2TuneSemi = kTuneSemi[tone_[19] & 0x7F];
+    const double dco2FineCents = kFineCents[tone_[20] & 0x7F];
     const float dco1LfoAmt = float(tone_[14]) / 127.0f;
     const float dco1EnvAmt = float(tone_[15]) / 127.0f;
     const float dco2LfoAmt = float(tone_[21]) / 127.0f;

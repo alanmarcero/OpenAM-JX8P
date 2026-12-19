@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #include "hw/JX8PBoard.h"
+#include "hw/JX8PStandaloneEngine.h"
 #include <cmath>
 #include <cstdio>
 #include <fstream>
@@ -177,6 +178,44 @@ int main(int argc, char** argv) {
         }
         std::printf("  Board block size 1/37/100 vs 512: peak=%.4f max diff=%.6f\n", peak, maxDiff);
         check(peak > 0.01f && maxDiff == 0.0f, "Board output does not depend on the host block size");
+    }
+
+    // Regression JX8P-014: the standalone TUNE and FINE pitch matches the firmware for all 128 values.
+    // FINE is compared as the DCO2 to DCO1 interval, since the firmware note table is up to 1 cent off 12-TET.
+    {
+        jx8p::JX8PBoard fw;
+        fw.setSampleRate(48000.0);
+        fw.loadRoms(romA.data(), romA.size(), romB.data(), romB.size());
+        fw.runMilliseconds(200.0);
+        std::vector<float> l(960), r(960);
+        double worstTune = 0.0, worstFine = 0.0;
+        for (int byte : { 13, 19, 20 }) {
+            const int note = byte == 20 ? 36 : 60;
+            for (int v = 0; v < 128; ++v) {
+                auto tone = jx8p::JX8PSysex::makeInitTone();
+                tone[size_t(byte)] = uint8_t(v);
+                fw.pushTone59ToHardware(tone);
+                fw.runMilliseconds(20.0);
+                fw.sendMidiNoteOn(0, uint8_t(note), 110);
+                for (int i = 0; i < 5; ++i) fw.processAudio(l.data(), r.data(), 960, 1.0f);
+                int voice = 0;
+                for (int k = 0; k < 6; ++k) if (fw.analog().getShChannel(uint8_t(0xE0 + k)) > 100) voice = k;
+                jx8p::JX8PStandaloneEngine sa;
+                sa.setSampleRate(48000.0);
+                sa.loadTone59(tone, 2, 0);
+                sa.noteOn(note, 110);
+                sa.processAudio(l.data(), r.data(), 64, 1.0f);
+                const double sa1 = sa.analog().getPitDivider(0, 0), sa2 = sa.analog().getPitDivider(0, 1);
+                const double fw1 = fw.analog().getPitDivider(voice, 0), fw2 = fw.analog().getPitDivider(voice, 1);
+                if (byte == 13) worstTune = std::max(worstTune, std::abs(1200.0 * std::log2(fw1 / sa1)));
+                if (byte == 19) worstTune = std::max(worstTune, std::abs(1200.0 * std::log2(fw2 / sa2)));
+                if (byte == 20) worstFine = std::max(worstFine, std::abs(1200.0 * std::log2((fw2 / fw1) / (sa2 / sa1))));
+                fw.sendMidiNoteOff(0, uint8_t(note));
+                for (int i = 0; i < 3; ++i) fw.processAudio(l.data(), r.data(), 960, 1.0f);
+            }
+        }
+        std::printf("  Standalone vs firmware, 128 values each: TUNE worst %.2f cents, FINE worst %.2f cents\n", worstTune, worstFine);
+        check(worstTune < 1.0 && worstFine < 0.3, "Standalone TUNE and FINE match the firmware for all 128 values");
     }
 
     // 10. DSP regressions: 8253 PIT reload 0 -> 65536, IR3R05 high-cutoff ZDF stability (1-G factor)
