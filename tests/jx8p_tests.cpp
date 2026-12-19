@@ -295,7 +295,7 @@ int main(int argc, char** argv) {
                   "XMod::Sync2 applies unipolar AM gating on top of hard sync cleanly");
         }
 
-        // Regression JX8P-004: the VCA follows the VCF. A closed VCA must not freeze VCF or HPF state.
+        // Regression JX8P-004: the VCA follows the VCF. A closed VCA must not freeze VCF state.
         {
             jx8p::JX8PAnalog masterGated, vcaGated;
             auto setSh = [](jx8p::JX8PAnalog& a, uint8_t ch, uint16_t val12) {
@@ -304,9 +304,9 @@ int main(int argc, char** argv) {
                 a.writeShStrobe(true);
                 a.writeShStrobe(false);
             };
-            // Chorus Off, HPF 3, XMod Off. DCO2 Saw at 300 Hz into a 228 Hz VCF.
+            // Chorus Off, HPF 0, XMod Off. DCO2 Saw at 300 Hz into a 228 Hz VCF.
             for (auto* a : { &masterGated, &vcaGated }) {
-                setupAnalogVoice(*a, 48000.0, 3333, 3333, 0x72, 0x2D);
+                setupAnalogVoice(*a, 48000.0, 3333, 3333, 0x42, 0x2D);
                 setSh(*a, 0xD8, 1500);
             }
             setSh(masterGated, 0xE6, 0);
@@ -327,7 +327,28 @@ int main(int argc, char** argv) {
             }
             std::printf("  VCA reopen after 1 s closed: peak=%.4f maxDiff=%.6f\n", peak, maxDiff);
             check(peak > 0.01f && maxDiff < 1.0e-5f,
-                  "Closed VCA keeps VCF and HPF running (onset matches master-gated reference)");
+                  "Closed VCA keeps the VCF running (onset matches master-gated reference)");
+
+            // Regression JX8P-005: IC50/IC58 HPF filters the voice sum after the VCAs (Service Manual p. 28).
+            // After the master ramp settles, HPF 3 output must match HPF 0 output through a 720.5 Hz RC HPF.
+            jx8p::JX8PAnalog hpfOn, hpfOff;
+            setupAnalogVoice(hpfOn, 48000.0, 3333, 3333, 0x72, 0x2D);
+            setupAnalogVoice(hpfOff, 48000.0, 3333, 3333, 0x42, 0x2D);
+            const double rc = 1.0 / (2.0 * 3.14159265358979323846 * 720.5);
+            const float alpha = float(rc / (rc + 1.0 / 48000.0));
+            float prevIn = 0.0f, prevOut = 0.0f, hpfDiff = 0.0f, hpfPeak = 0.0f;
+            for (int i = 0; i < 9600; ++i) {
+                hpfOn.renderSample(l, r);
+                hpfOff.renderSample(rL, rR);
+                const float ref = alpha * (prevOut + rL - prevIn);
+                prevIn = rL;
+                prevOut = ref;
+                if (i < 4800) continue;
+                hpfDiff = std::max(hpfDiff, std::abs(l - ref));
+                hpfPeak = std::max(hpfPeak, std::abs(l));
+            }
+            std::printf("  HPF 3 vs HPF 0 + RC HPF: peak=%.4f maxDiff=%.6f\n", hpfPeak, hpfDiff);
+            check(hpfPeak > 0.05f && hpfDiff < 1.0e-5f, "HPF acts on the summed voice output after the VCAs");
         }
 
         // Regression JX8P-002: BBD chorus pre/post 4-pole LPF, dry-path independence, SR sweep, reset

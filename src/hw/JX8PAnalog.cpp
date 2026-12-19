@@ -137,6 +137,7 @@ void JX8PAnalog::reset() {
     chorusPreLpf_.reset();
     chorusPostLpfL_.reset();
     chorusPostLpfR_.reset();
+    hpfPrevIn_ = hpfPrevOut_ = 0.0f;
     dcInL_ = dcOutL_ = dcInR_ = dcOutR_ = 0.0f;
     std::memset(scopeBuf_, 0, sizeof(scopeBuf_));
     scopeWritePos_ = 0;
@@ -517,18 +518,7 @@ void JX8PAnalog::renderSample(float& outL, float& outR) {
             osc2 = fastTanhF(osc2 * mod);
         }
 
-        float mixed = (osc1 * mix1Sm_ + osc2 * vs.mix2Sm) * 0.46f;
-
-        if (hpfStep == 0) {
-            vs.hpfPrevIn = 0.0f;
-            vs.hpfPrevOut = 0.0f;
-        }
-        if (hpfStep > 0) {
-            const float hp = hpfAlpha * (vs.hpfPrevOut + mixed - vs.hpfPrevIn);
-            vs.hpfPrevIn  = mixed;
-            vs.hpfPrevOut = hp;
-            mixed = hp;
-        }
+        const float mixed = (osc1 * mix1Sm_ + osc2 * vs.mix2Sm) * 0.46f;
 
         // IR3R05 24 dB/oct 4-pole ZDF OTA low-pass filter (exact (1-G) feedback state + 2-iter NR)
         if (vs.vcfSm != vs.cachedVcfSm) {
@@ -581,9 +571,20 @@ void JX8PAnalog::renderSample(float& outL, float& outR) {
         vs.s2 = flushDenormal(vs.s2);
         vs.s3 = flushDenormal(vs.s3);
         vs.s4 = flushDenormal(vs.s4);
-        vs.hpfPrevOut = flushDenormal(vs.hpfPrevOut);
         const float vcaGain = vs.vcaSm * vcaLvlSm_ * vs.gainTrim;
         voiceSum += fastTanhF(y4 * 1.15f) * vcaGain;
+    }
+
+    // Service Manual p. 28: the HPF filters the IC64 voice mix, after the VCAs
+    if (hpfStep == 0) {
+        hpfPrevIn_ = 0.0f;
+        hpfPrevOut_ = 0.0f;
+    }
+    if (hpfStep > 0) {
+        const float hp = hpfAlpha * (hpfPrevOut_ + voiceSum - hpfPrevIn_);
+        hpfPrevIn_  = voiceSum;
+        hpfPrevOut_ = flushDenormal(hp);
+        voiceSum = hp;
     }
 
     const float dryMono = voiceSum * (masterSm_ * 0.72f);
