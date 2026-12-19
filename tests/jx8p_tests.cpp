@@ -334,13 +334,12 @@ int main(int argc, char** argv) {
             jx8p::JX8PAnalog hpfOn, hpfOff;
             setupAnalogVoice(hpfOn, 48000.0, 3333, 3333, 0x72, 0x2D);
             setupAnalogVoice(hpfOff, 48000.0, 3333, 3333, 0x42, 0x2D);
-            const double rc = 1.0 / (2.0 * 3.14159265358979323846 * 720.5);
-            const float alpha = float(rc / (rc + 1.0 / 48000.0));
+            const float alpha = float(std::exp(-2.0 * 3.14159265358979323846 * 720.5 / 48000.0));
             float prevIn = 0.0f, prevOut = 0.0f, hpfDiff = 0.0f, hpfPeak = 0.0f;
             for (int i = 0; i < 9600; ++i) {
                 hpfOn.renderSample(l, r);
                 hpfOff.renderSample(rL, rR);
-                const float ref = alpha * (prevOut + rL - prevIn);
+                const float ref = alpha * prevOut + 0.5f * (1.0f + alpha) * (rL - prevIn);
                 prevIn = rL;
                 prevOut = ref;
                 if (i < 4800) continue;
@@ -349,6 +348,34 @@ int main(int argc, char** argv) {
             }
             std::printf("  HPF 3 vs HPF 0 + RC HPF: peak=%.4f maxDiff=%.6f\n", hpfPeak, hpfDiff);
             check(hpfPeak > 0.05f && hpfDiff < 1.0e-5f, "HPF acts on the summed voice output after the VCAs");
+
+            // Regression JX8P-006: R83 = R85 = R87 = 47k, so the HPF passband gain is 1.
+            // HPF 2/3 response must match s / (s + wc) within 0.05 dB.
+            float worstDb = 0.0f;
+            for (double sr : { 48000.0, 96000.0 }) {
+                for (uint8_t portB : { uint8_t(0x62), uint8_t(0x72) }) {
+                    const double fc = (portB == 0x62) ? 225.7 : 720.5;
+                    setupAnalogVoice(hpfOn, sr, 3125, 3125, portB, 0x2D);
+                    setupAnalogVoice(hpfOff, sr, 3125, 3125, 0x42, 0x2D);
+                    std::vector<float> on(9600), off(9600);
+                    for (int i = 0; i < 9600; ++i) {
+                        hpfOn.renderSample(l, r);
+                        hpfOff.renderSample(rL, rR);
+                    }
+                    for (int i = 0; i < 9600; ++i) {
+                        hpfOn.renderSample(on[size_t(i)], r);
+                        hpfOff.renderSample(off[size_t(i)], rR);
+                    }
+                    for (int k : { 1, 3, 10, 30 }) {
+                        const double f = 320.0 * k;
+                        const double gotDb = 20.0 * std::log10(dftMag(on, f, sr) / dftMag(off, f, sr));
+                        const double wantDb = -10.0 * std::log10(1.0 + (fc / f) * (fc / f));
+                        worstDb = std::max(worstDb, float(std::abs(gotDb - wantDb)));
+                    }
+                }
+            }
+            std::printf("  HPF 2/3 vs s/(s+wc): worst error=%.3f dB\n", worstDb);
+            check(worstDb < 0.05f, "HPF 2/3 passband matches s/(s+wc) within 0.05 dB");
         }
 
         // Regression JX8P-002: BBD chorus pre/post 4-pole LPF, dry-path independence, SR sweep, reset
