@@ -161,6 +161,7 @@ public:
     void reset() override;
     bool isBusesLayoutSupported(const BusesLayout& layouts) const override;
     void processBlock(juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+    void processBlockBypassed(juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
 
     juce::AudioProcessorEditor* createEditor() override;
     bool hasEditor() const override { return true; }
@@ -372,6 +373,7 @@ private:
     int toastFramesRemaining_ = 0;
     double sampleRate_ = 48000.0;
     float masterGainSm_ = -1.0f; // smoothed master_volume, -1 before the first block
+    bool bypassReleased_ = false;
     bool hostWasPlaying_ = false;
     double midiClockPhase_ = 0.0;
     float lastCpuPct_ = 0.0f;
