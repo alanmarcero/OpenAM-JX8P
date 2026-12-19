@@ -62,11 +62,28 @@ void JX8PBoard::wireHardware() {
     });
 }
 
-bool JX8PBoard::loadRoms(const uint8_t* romA, size_t sizeA, const uint8_t* romB, size_t sizeB) {
-    if (!romA || sizeA != 16384 || !romB || sizeB != 8192) return false;
-    // Validate CPU A reset vector ($FFFE-$FFFF == $C000) and CPU B AJMP entry.
+static bool isPrintableAsciiSpan(const uint8_t* data, size_t len) noexcept {
+    for (size_t i = 0; i < len; ++i) {
+        if (data[i] < 0x20u || data[i] > 0x7Eu) return false;
+    }
+    return true;
+}
+
+bool JX8PBoard::isValidCpuARom(const uint8_t* romA, size_t sizeA) noexcept {
+    if (!romA || sizeA != 16384) return false;
+    // Require v2.1 reset ($C000) and IRQ1 ($FFE3) vectors to reject incompatible v3.1 ($ED22).
     if (romA[0x3FFE] != 0xC0 || romA[0x3FFF] != 0x00) return false;
-    if (romB[0x0000] != 0x21) return false;
+    if (romA[0x3FF8] != 0xFF || romA[0x3FF9] != 0xE3) return false;
+    // Check v2.1 Bank A/B first slot names are printable ASCII (allows localized ROMs).
+    return isPrintableAsciiSpan(&romA[0x3121], 10) && isPrintableAsciiSpan(&romA[0x3881], 10);
+}
+
+bool JX8PBoard::isValidCpuBRom(const uint8_t* romB, size_t sizeB) noexcept {
+    return romB != nullptr && sizeB == 8192 && romB[0x0000] == 0x21;
+}
+
+bool JX8PBoard::loadRoms(const uint8_t* romA, size_t sizeA, const uint8_t* romB, size_t sizeB) {
+    if (!isValidCpuARom(romA, sizeA) || !isValidCpuBRom(romB, sizeB)) return false;
 
     std::memcpy(romA_.data(), romA, 16384);
     std::memcpy(romB_.data(), romB, 8192);

@@ -63,6 +63,10 @@ public:
 
     JX8PBoard();
 
+    // Validate v2.1 CPU A (16 KB HD6303R) and CPU B (8 KB Intel 8031) ROM images.
+    static bool isValidCpuARom(const uint8_t* romA, size_t sizeA) noexcept;
+    static bool isValidCpuBRom(const uint8_t* romB, size_t sizeB) noexcept;
+
     // Load both 16 KB CPU A ROM and 8 KB CPU B ROM. Returns true if valid JX-8P v2.1 images.
     bool loadRoms(const uint8_t* romA, size_t sizeA, const uint8_t* romB, size_t sizeB);
     bool hasRoms() const { return romALoaded_ && romBLoaded_; }

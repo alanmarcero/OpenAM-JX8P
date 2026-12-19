@@ -211,6 +211,191 @@ int main(int argc, char** argv) {
         check(d1 == 100 && d2 == 200, "8253 counter-latch command preserves rwMode");
         pit.write8253(0, 0, 0); // Intel 8253 LSB-only loads 16-bit 0x0000 -> 65536 (matches MAME pit8253.cpp)
         check(pit.getPitDivider(0, 0) == 65536, "8253 LSB-only reload 0 maps to 65536");
+
+        // Regression JX8P-001: CrossMod uses unipolar half-wave AM (carrier dominates sidebands)
+        auto setupAnalogVoice = [](jx8p::JX8PAnalog& a, double sr, uint16_t div1, uint16_t div2,
+                                   uint8_t portB, uint8_t portC) {
+            a.reset();
+            a.setSampleRate(sr);
+            a.write8155(1, 0x88); // 8' / 8'
+            a.write8155(2, portB);
+            a.write8155(3, portC);
+            a.write8253(0, 3, 0x36);
+            a.write8253(0, 0, uint8_t(div1 & 0xFF));
+            a.write8253(0, 0, uint8_t(div1 >> 8));
+            a.write8253(2, 3, 0x36);
+            a.write8253(2, 0, uint8_t(div2 & 0xFF));
+            a.write8253(2, 0, uint8_t(div2 >> 8));
+            auto sh = [&](uint8_t ch, uint16_t val12) {
+                a.writeMuxSelect(ch);
+                a.writeDac12(uint8_t((val12 & 0x0F) << 4), uint8_t(val12 >> 4));
+                a.writeShStrobe(true);
+                a.writeShStrobe(false);
+            };
+            sh(0xC0, 0x800); // DCO1 Pulse/Square selector
+            sh(0xC8, 0x400); // DCO2 Saw selector
+            sh(0xD6, 0);     // mix1 = 0 (isolate modulated DCO2)
+            sh(0xD0, 4095);  // voice 0 mix2 = full
+            sh(0xD8, 4095);  // vcf = wide open
+            sh(0xD7, 0);     // res = 0
+            sh(0xE0, 4095);  // voice 0 vca = full
+            sh(0xE6, 4095);  // master = full
+            sh(0xE7, 0);     // vcaLvl = full
+        };
+        auto dftMag = [](const std::vector<float>& sig, double freq, double sr) -> double {
+            double re = 0.0, im = 0.0;
+            const double w = 2.0 * 3.14159265358979323846 * freq / sr;
+            for (size_t n = 0; n < sig.size(); ++n) {
+                re += double(sig[n]) * std::cos(w * double(n));
+                im += double(sig[n]) * std::sin(w * double(n));
+            }
+            return 2.0 * std::hypot(re, im) / double(sig.size());
+        };
+        {
+            jx8p::JX8PAnalog xmodAn;
+            constexpr double kSr = 48000.0;
+            constexpr int kWarm = 4096;
+            constexpr int kLen = 48000;
+            // Port B: Chorus Off (0x40) | XMod::CrossMod (0x00); Port C: DCO1=Square(6), DCO2=Saw(5)
+            setupAnalogVoice(xmodAn, kSr, 3333, 2273, 0x40, 0x2E);
+            float tmpL = 0.0f, tmpR = 0.0f;
+            for (int i = 0; i < kWarm; ++i) xmodAn.renderSample(tmpL, tmpR);
+            std::vector<float> sig(kLen, 0.0f);
+            bool xmodOk = true;
+            for (int i = 0; i < kLen; ++i) {
+                xmodAn.renderSample(tmpL, tmpR);
+                if (!std::isfinite(tmpL) || std::abs(tmpL) > 1.0001f) xmodOk = false;
+                sig[size_t(i)] = tmpL;
+            }
+            const double f1 = xmodAn.getVoiceFreqHz(0, 0);
+            const double f2 = xmodAn.getVoiceFreqHz(0, 1);
+            const double cMag = dftMag(sig, f2, kSr);
+            const double sLo = dftMag(sig, f2 - f1, kSr);
+            const double sHi = dftMag(sig, f2 + f1, kSr);
+            const double csDb = 20.0 * std::log10(cMag / std::max(1e-9, 0.5 * (sLo + sHi)));
+            std::printf("  XMOD CrossMod: c=%.4f s-=%.4f s+=%.4f c/s=%+.2f dB\n", cMag, sLo, sHi, csDb);
+            check(xmodOk && csDb > 0.0, "XMod::CrossMod uses unipolar half-wave AM (carrier dominates sidebands)");
+
+            // Sync2 combines hard sync with unipolar half-wave AM (quieter than ungated Sync1 and finite)
+            auto measureRms = [&](uint8_t portB) -> float {
+                setupAnalogVoice(xmodAn, kSr, 3333, 2273, portB, 0x2E);
+                bool fin = true;
+                double acc = 0.0;
+                for (int i = 0; i < kWarm; ++i) xmodAn.renderSample(tmpL, tmpR);
+                for (int i = 0; i < 16000; ++i) {
+                    xmodAn.renderSample(tmpL, tmpR);
+                    if (!std::isfinite(tmpL) || std::abs(tmpL) > 1.0001f) fin = false;
+                    acc += double(tmpL) * double(tmpL);
+                }
+                return fin ? float(std::sqrt(acc / 16000.0)) : -1.0f;
+            };
+            const float rmsSync1 = measureRms(0x43); // Sync1
+            const float rmsSync2 = measureRms(0x41); // Sync2 (Sync + unipolar AM)
+            check(rmsSync1 > 0.1f && rmsSync2 > 0.05f && rmsSync2 < rmsSync1 * 0.85f,
+                  "XMod::Sync2 applies unipolar AM gating on top of hard sync cleanly");
+        }
+
+        // Regression JX8P-002: BBD chorus pre/post 4-pole LPF, dry-path independence, SR sweep, reset
+        {
+            jx8p::JX8PAnalog chAn;
+            constexpr double kSr = 48000.0;
+            constexpr int kWarm = 4096;
+            constexpr int kLen = 4096;
+            // 15 kHz Saw (div = 67 @ 1 MHz -> 14925 Hz) with wide-open VCF
+            auto renderPair = [&](uint8_t portB, std::vector<float>& oL, std::vector<float>& oR) {
+                setupAnalogVoice(chAn, kSr, 67, 67, portB, 0x2D);
+                float l = 0.0f, r = 0.0f;
+                for (int i = 0; i < 16000; ++i) chAn.renderSample(l, r);
+                oL.resize(kLen); oR.resize(kLen);
+                for (int i = 0; i < kLen; ++i) chAn.renderSample(oL[size_t(i)], oR[size_t(i)]);
+            };
+            std::vector<float> dryL, dryR, chL, chR;
+            renderPair(0x42, dryL, dryR); // Chorus Off
+            renderPair(0x82, chL, chR);   // Chorus II (targetWet = 0.60, dryGain = 0.85)
+            std::vector<float> wetL(kLen);
+            for (int i = 0; i < kLen; ++i) wetL[size_t(i)] = (chL[size_t(i)] - 0.85f * dryL[size_t(i)]) / 0.60f;
+            // Measure total wet RMS vs dry RMS (immune to LFO Doppler shift spreading energy off a single DFT bin)
+            double drySq = 0.0, wetSq = 0.0;
+            for (int i = 0; i < kLen; ++i) {
+                drySq += double(dryL[size_t(i)]) * double(dryL[size_t(i)]);
+                wetSq += double(wetL[size_t(i)]) * double(wetL[size_t(i)]);
+            }
+            const double dryRms = std::sqrt(drySq / double(kLen));
+            const double wetRms = std::sqrt(wetSq / double(kLen));
+            const double attDb = 20.0 * std::log10(dryRms / std::max(1e-9, wetRms));
+            const double f15 = chAn.getVoiceFreqHz(0, 1);
+            std::printf("  BBD Chorus II @ %.0f Hz dryRms=%.4f wetRms=%.5f att=%.2f dB\n", f15, dryRms, wetRms, attDb);
+            check(dryRms > 0.05 && attDb > 18.0, "MN3009 pre/post 4-pole LPF attenuates >12 kHz wet signal by >18 dB");
+
+            // Dry path must stay linear (uncompressed by chorus-only limiter) when Chorus is Off
+            auto measureDryPeak = [&](uint16_t master12) -> float {
+                setupAnalogVoice(chAn, kSr, 2273, 2273, 0x42, 0x2D);
+                chAn.writeMuxSelect(0xE6);
+                chAn.writeDac12(uint8_t((master12 & 0x0F) << 4), uint8_t(master12 >> 4));
+                chAn.writeShStrobe(true);
+                chAn.writeShStrobe(false);
+                float l = 0.0f, r = 0.0f, pk = 0.0f;
+                for (int i = 0; i < kWarm; ++i) chAn.renderSample(l, r);
+                for (int i = 0; i < 2048; ++i) {
+                    chAn.renderSample(l, r);
+                    pk = std::max(pk, std::abs(l));
+                }
+                return pk;
+            };
+            const float pkHalf = measureDryPeak(2048);
+            const float pkFull = measureDryPeak(4095);
+            const float ratio = pkFull / std::max(1e-6f, pkHalf);
+            std::printf("  Dry path linearity (master full/half)=%.4f\n", ratio);
+            check(std::abs(ratio - (4095.0f / 2048.0f)) < 0.02f,
+                  "Dry path remains unmodified by chorus-only limiter when Chorus is Off");
+
+            // Stereo spread + finite across 44.1 / 48 / 96 / 384 kHz
+            bool srSweepOk = true;
+            for (double sr : { 44100.0, 48000.0, 96000.0, 384000.0 }) {
+                setupAnalogVoice(chAn, sr, 2273, 2273, 0x82, 0x2D); // Chorus II
+                float l = 0.0f, r = 0.0f, delta = 0.0f;
+                for (int i = 0; i < 4096; ++i) chAn.renderSample(l, r);
+                for (int i = 0; i < 4096; ++i) {
+                    chAn.renderSample(l, r);
+                    if (!std::isfinite(l) || !std::isfinite(r) || std::abs(l) > 1.0001f || std::abs(r) > 1.0001f)
+                        srSweepOk = false;
+                    delta += std::abs(l - r);
+                }
+                if (delta < 0.1f) srSweepOk = false;
+            }
+            check(srSweepOk, "BBD Chorus stereo spread intact and finite across 44.1/48/96/384 kHz");
+
+            // reset() zeroes all chorus filter states
+            chAn.reset();
+            chAn.setSampleRate(48000.0);
+            chAn.write8155(2, 0x82); // Chorus II enabled, all VCAs 0
+            float rstPk = 0.0f;
+            for (int i = 0; i < 256; ++i) {
+                float l = 0.0f, r = 0.0f;
+                chAn.renderSample(l, r);
+                rstPk = std::max(rstPk, std::max(std::abs(l), std::abs(r)));
+            }
+            check(rstPk == 0.0f, "JX8PAnalog::reset() zeroes all BBD chorus pre/post filter states");
+        }
+
+        // Regression JX8P-003: reject incompatible v3.1 IRQ1 vector / shifted bank offsets without mutating SRAM
+        {
+            jx8p::JX8PBoard rejBoard;
+            auto badA = romA;
+            badA[0x3FF8] = 0xED;
+            badA[0x3FF9] = 0x22;
+            badA[0x3121] = 0x00;
+            const auto patchBefore = rejBoard.patchRam();
+            const auto cartBefore = rejBoard.cartRam();
+            check(jx8p::JX8PBoard::isValidCpuARom(romA.data(), romA.size()),
+                  "isValidCpuARom accepts valid v2.1 CPU A ROM");
+            check(!jx8p::JX8PBoard::isValidCpuARom(badA.data(), badA.size()),
+                  "isValidCpuARom rejects v3.1-style IRQ1/bank-offset CPU A ROM");
+            check(!rejBoard.loadRoms(badA.data(), badA.size(), romB.data(), romB.size()),
+                  "JX8PBoard::loadRoms rejects v3.1-style CPU A ROM");
+            check(rejBoard.patchRam() == patchBefore && rejBoard.cartRam() == cartBefore,
+                  "Rejected loadRoms leaves patchRam_ and cartRam_ untouched");
+        }
     }
 
     std::printf("=== Result: %d failure(s) ===\n", gFails);

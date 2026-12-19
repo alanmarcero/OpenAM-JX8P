@@ -181,6 +181,52 @@ int main() {
               "Aftertouch Volume responds to MIDI channel pressure (slider=0) and panel slider (pressure=0)");
     }
 
+    // 9) Regression JX8P-004: Dynamics 1/2/3 match hardware CPU B ROM velocity curves
+    {
+        auto measureVelPeak = [&](int dynStep, int vel) -> float {
+            eng.setSampleRate(48000.0);
+            eng.reset();
+            auto t = JX8PSysex::makeInitTone();
+            t[15] = 0; t[22] = 0; t[26] = 0; // DCO env/dyn off
+            t[30] = 0; t[31] = 0;            // Mix env/dyn off
+            t[34] = 127; t[35] = 0; t[36] = 0; t[37] = 0; t[38] = 0; t[39] = 0; // VCF wide open, dyn off
+            t[41] = 127;                     // VCA level max
+            t[42] = uint8_t(dynStep << 5);   // VCA dynamics step 0..3
+            t[43] = 0;                       // Chorus off (linear dry path)
+            t[52] = 0; t[53] = 0; t[54] = 127; t[55] = 0; // ENV2 instant sustain = 1.0
+            t[58] = 96;                      // VCA mode = ENV2
+            eng.loadTone59(t, 2, 0);
+            eng.noteOn(60, vel);
+            std::vector<float> bufL(4096), bufR(4096);
+            eng.processAudio(bufL.data(), bufR.data(), 4096, 1.0f);
+            float pk = 0.0f;
+            for (size_t k = 2048; k < 4096; ++k) pk = std::max(pk, std::abs(bufL[k]));
+            return pk;
+        };
+        const float d0_1   = measureVelPeak(0, 1);
+        const float d0_127 = measureVelPeak(0, 127);
+        const float d1_96  = measureVelPeak(1, 96);
+        const float d1_127 = measureVelPeak(1, 127);
+        const float d2_1   = measureVelPeak(2, 1);
+        const float d2_127 = measureVelPeak(2, 127);
+        const float d3_63  = measureVelPeak(3, 63);
+        const float d3_111 = measureVelPeak(3, 111);
+        const float d3_127 = measureVelPeak(3, 127);
+        const float r0_1   = d0_1 / std::max(1e-6f, d0_127);
+        const float r1_96  = d1_96 / std::max(1e-6f, d1_127);
+        const float r2_1   = d2_1 / std::max(1e-6f, d2_127);
+        const float r3_63  = d3_63 / std::max(1e-6f, d3_127);
+        const float r3_111 = d3_111 / std::max(1e-6f, d3_127);
+        std::printf("  Velocity ratios: D0(1)=%.3f D1(96)=%.3f D2(1)=%.3f D3(63)=%.3f D3(111)=%.3f\n",
+                    r0_1, r1_96, r2_1, r3_63, r3_111);
+        check(std::abs(r0_1 - 1.0f) < 0.02f &&
+              std::abs(r1_96 - 0.753f) < 0.03f &&
+              r2_1 < 0.05f &&
+              std::abs(r3_63 - 0.251f) < 0.03f &&
+              std::abs(r3_111 - 0.635f) < 0.03f,
+              "Dynamics OFF/1/2/3 track hardware velocity curves accurately");
+    }
+
     std::printf("=== test_jx8p_standalone: %s (%d failures) ===\n", gFails == 0 ? "PASS" : "FAIL", gFails);
     return gFails == 0 ? 0 : 1;
 }
