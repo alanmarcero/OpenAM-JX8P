@@ -157,6 +157,7 @@ void JX8PBoard::reset(bool fastBoot, uint8_t holdCol0Mask) {
     pg800DataBit_ = true;
 
     cpuCycleAccum_ = 0.0;
+    subBlockLeft_ = 0;
     cpuADebt_ = 0;
     cpuBDebt_ = 0;
     irq1CycleCounter_ = 0;
@@ -253,13 +254,17 @@ void JX8PBoard::processAudio(float* outL, float* outR, int numSamples, float mas
     constexpr int kSubBlock = 16;
     int i = 0;
     while (i < numSamples) {
-        const int n = std::min(kSubBlock, numSamples - i);
-        cpuCycleAccum_ += cyclesPerSample * double(n);
-        const int runCyc = int(cpuCycleAccum_);
-        if (runCyc > 0) {
-            cpuCycleAccum_ -= double(runCyc);
-            stepBothCpus(runCyc);
+        // Keep the CPU grid across calls so the host block size cannot change the output
+        if (subBlockLeft_ == 0) {
+            cpuCycleAccum_ += cyclesPerSample * double(kSubBlock);
+            const int runCyc = int(cpuCycleAccum_);
+            if (runCyc > 0) {
+                cpuCycleAccum_ -= double(runCyc);
+                stepBothCpus(runCyc);
+            }
+            subBlockLeft_ = kSubBlock;
         }
+        const int n = std::min(subBlockLeft_, numSamples - i);
         for (int s = 0; s < n; ++s) {
             float l = 0.0f;
             float r = 0.0f;
@@ -267,6 +272,7 @@ void JX8PBoard::processAudio(float* outL, float* outR, int numSamples, float mas
             outL[i + s] = std::clamp(l * masterGain, -1.0f, 1.0f);
             if (outR && outR != outL) outR[i + s] = std::clamp(r * masterGain, -1.0f, 1.0f);
         }
+        subBlockLeft_ -= n;
         i += n;
     }
 }

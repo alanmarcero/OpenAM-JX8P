@@ -63,6 +63,7 @@ void JX8PStandaloneEngine::reset() {
     holdPedal_ = false;
     editDisplayHoldSec_ = 0.0;
     ledBlinkPhaseSec_ = 0.0;
+    controlLeft_ = 0;
     pushStaticToneRegisters();
 }
 
@@ -659,8 +660,12 @@ void JX8PStandaloneEngine::processAudio(float* outL, float* outR, int numSamples
     constexpr int kControlBlock = 32;
     int pos = 0;
     while (pos < numSamples) {
-        const int n = std::min(kControlBlock, numSamples - pos);
-        stepControlTick(double(n) / sampleRate_);
+        // Keep the control grid across calls so the host block size cannot change the output
+        if (controlLeft_ == 0) {
+            stepControlTick(double(kControlBlock) / sampleRate_);
+            controlLeft_ = kControlBlock;
+        }
+        const int n = std::min(controlLeft_, numSamples - pos);
         for (int s = 0; s < n; ++s) {
             float l = 0.0f;
             float r = 0.0f;
@@ -670,6 +675,7 @@ void JX8PStandaloneEngine::processAudio(float* outL, float* outR, int numSamples
                 outR[pos + s] = std::clamp(r * masterGain, -1.0f, 1.0f);
             }
         }
+        controlLeft_ -= n;
         pos += n;
     }
 }

@@ -246,6 +246,28 @@ int main() {
         check(f1 > 0.0 && std::abs(cents - 0.39) < 2.0, "DCO2 fine tune center plays within 2 cents of DCO1");
     }
 
+    // 11) Regression JX8P-011: the host block size must not change the output
+    {
+        auto render = [&](int blockSize) {
+            JX8PStandaloneEngine e;
+            e.setSampleRate(48000.0);
+            e.loadTone59(allTones[12], 2, 12);
+            e.noteOn(60, 100);
+            std::vector<float> l(24000), r(24000);
+            for (int p = 0; p < 24000; p += blockSize) e.processAudio(l.data() + p, r.data() + p, std::min(blockSize, 24000 - p), 1.0f);
+            return l;
+        };
+        const auto ref = render(512);
+        float peak = 0.0f, maxDiff = 0.0f;
+        for (float x : ref) peak = std::max(peak, std::abs(x));
+        for (int bs : { 1, 37, 100 }) {
+            const auto out = render(bs);
+            for (size_t i = 0; i < ref.size(); ++i) maxDiff = std::max(maxDiff, std::abs(out[i] - ref[i]));
+        }
+        std::printf("  Block size 1/37/100 vs 512: peak=%.4f max diff=%.6f\n", peak, maxDiff);
+        check(peak > 0.01f && maxDiff == 0.0f, "Standalone output does not depend on the host block size");
+    }
+
     std::printf("=== test_jx8p_standalone: %s (%d failures) ===\n", gFails == 0 ? "PASS" : "FAIL", gFails);
     return gFails == 0 ? 0 : 1;
 }

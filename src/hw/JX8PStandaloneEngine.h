@@ -158,6 +158,7 @@ private:
     uint8_t editParamIdx_ = 23; // Active param in edit mode
     double editDisplayHoldSec_ = 0.0;
     double ledBlinkPhaseSec_ = 0.0;
+    int controlLeft_ = 0;
 };
 
 } // namespace jx8p
