@@ -10,6 +10,8 @@ namespace jx8p {
 namespace {
 
 static constexpr double kTwoPi = 6.28318530717958647692;
+// 8155 timer count: IC32a drops 1 DCO2 clock per count (Service Manual p. 28).
+static constexpr int kDco2SwallowCount = 102;
 
 uint8_t rangeStepToPortANibble(int step0to3) noexcept {
     static constexpr uint8_t kNib[4] = { 0x00u, 0x08u, 0x0Cu, 0x0Eu }; // 16', 8', 4', 2'
@@ -212,7 +214,7 @@ void JX8PStandaloneEngine::pushStaticToneRegisters() {
     analog_.write8155(1, portA);
     analog_.write8155(2, portB);
     analog_.write8155(3, portC);
-    analog_.write8155(4, 0x66u); // Nominal PLL divider 102 (fine tune folded into PIT freq)
+    analog_.write8155(4, uint8_t(kDco2SwallowCount)); // fine tune is folded into the PIT divider
     analog_.write8155(5, 0xC0u);
 
     // DCO1/DCO2 saw-vs-pulse selector DACs (0x800 selects Pulse; != 0x800 selects Saw)
@@ -635,7 +637,7 @@ void JX8PStandaloneEngine::stepControlTick(double dtSec) {
         const double hz1 = masterTuneHz_ * std::pow(2.0, (baseNote1 - 69.0) / 12.0) * (dco1Clk / 1000000.0);
         const double hz2 = masterTuneHz_ * std::pow(2.0, (baseNote2 - 69.0) / 12.0) * (dco2Clk / 1000000.0);
         writeVoicePit(i, 0, hz1, dco1Clk);
-        writeVoicePit(i, 1, hz2, dco2Clk);
+        writeVoicePit(i, 1, hz2, dco2Clk * (1.0 - 1.0 / kDco2SwallowCount));
 
         // DCO2 Mixer modulation
         const float mixEnvVal = evaluateEnvSource(v, mixEnvMode) * velocityScale(v.velocity, mixDynStep);
