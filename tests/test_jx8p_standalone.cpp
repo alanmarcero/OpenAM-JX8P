@@ -227,6 +227,25 @@ int main() {
               "Dynamics OFF/1/2/3 track hardware velocity curves accurately");
     }
 
+    // 10) DCO2 at DCO1's range and tune plays at DCO1's pitch through the 8155 pulse swallow (Service Manual p. 28)
+    {
+        eng.setSampleRate(48000.0);
+        eng.reset();
+        auto t = JX8PSysex::makeInitTone();
+        t[16] = t[11]; t[19] = t[13];               // DCO2 range and tune = DCO1
+        t[14] = 0; t[15] = 0; t[21] = 0; t[22] = 0; // no LFO or ENV pitch mod
+        t[20] = 64;                                 // DCO2 fine tune center: +0.39 cents
+        eng.loadTone59(t, 2, 0);
+        eng.noteOn(69, 100);
+        std::vector<float> bufL(512), bufR(512);
+        eng.processAudio(bufL.data(), bufR.data(), 512, 1.0f);
+        const double f1 = eng.analog().getVoiceFreqHz(0, 0);
+        const double f2 = eng.analog().getVoiceFreqHz(0, 1);
+        const double cents = 1200.0 * std::log2(f2 / f1);
+        std::printf("  DCO1=%.3f Hz DCO2=%.3f Hz (%+.2f cents)\n", f1, f2, cents);
+        check(f1 > 0.0 && std::abs(cents - 0.39) < 2.0, "DCO2 fine tune center plays within 2 cents of DCO1");
+    }
+
     std::printf("=== test_jx8p_standalone: %s (%d failures) ===\n", gFails == 0 ? "PASS" : "FAIL", gFails);
     return gFails == 0 ? 0 : 1;
 }
