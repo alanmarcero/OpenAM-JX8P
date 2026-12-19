@@ -703,6 +703,21 @@ int runComprehensiveTests() {
         std::printf("    (%s: note-off sent while bypassed: played peak %.4f, tail peak %.6f)\n", mode, bypassPlayed, bypassTail);
         check(bypassPlayed > 0.01f && bypassTail < 1e-4f, pass == 0 ? "Standalone: a note-off sent while bypassed still releases the note"
                                                                     : "ROM: a note-off sent while bypassed still releases the note");
+
+        // The same with sustain down: the pedal-up is lost as well, so the release must lift the pedal too
+        juce::MidiBuffer susOn;
+        susOn.addEvent(juce::MidiMessage::controllerEvent(1, 64, 127), 0);
+        susOn.addEvent(juce::MidiMessage::noteOn(1, 65, juce::uint8(100)), 7);
+        const float susPlayed = pumpBlocksPeak(proc, 40, &susOn);
+        juce::MidiBuffer susOff;
+        susOff.addEvent(juce::MidiMessage::noteOff(1, 65), 7);
+        susOff.addEvent(juce::MidiMessage::controllerEvent(1, 64, 0), 9);
+        proc.processBlockBypassed(buf, susOff);
+        pumpBlocksPeak(proc, 2 * 48000 / 256);
+        const float susTail = pumpBlocksPeak(proc, 24000 / 256);
+        std::printf("    (%s: note-off and pedal-up sent while bypassed: played peak %.4f, tail peak %.6f)\n", mode, susPlayed, susTail);
+        check(susPlayed > 0.01f && susTail < 1e-4f, pass == 0 ? "Standalone: a sustained note whose note-off and pedal-up came while bypassed releases"
+                                                              : "ROM: a sustained note whose note-off and pedal-up came while bypassed releases");
     }
 
     tmpRoot.deleteRecursively();

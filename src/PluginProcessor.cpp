@@ -450,6 +450,7 @@ void OpenJX8PProcessor::applyStandalonePanelButtonLocked(jx8p::JX8PBoard::Button
 
 void OpenJX8PProcessor::sendPanicLocked() {
     board_.releaseAllLocalKeys();
+    board_.setHoldPedal(false);
     standalone_.allNotesOff();
     const int basicCh = board_.getBasicMidiChannel();
     if (board_.hasRoms()) {
