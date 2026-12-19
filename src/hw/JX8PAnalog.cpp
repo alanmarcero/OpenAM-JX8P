@@ -253,8 +253,8 @@ float JX8PAnalog::getVoiceFreqHz(int voice, int dco) const {
     if (dco == 1) {
         const int tDiv = int(i8155TimerLo_) | (int(i8155TimerHi_ & 0x3F) << 8);
         if (tDiv >= 32 && tDiv <= 512) {
-            const double detuneFrac = 1.25 * (1.0 / 102.0 - 1.0 / double(tDiv));
-            clk *= (1.0 + detuneFrac);
+            // IC32a drops 1 IC33 prescaler pulse per 8155 timer count (Service Manual p. 28)
+            clk *= (1.0 - 1.0 / double(tDiv));
         }
     }
     return float(clk / double(div));
@@ -420,7 +420,8 @@ void JX8PAnalog::renderSample(float& outL, float& outR) {
     double dco2Clk = kDcoMasterClockHz / portAOctaveDivisor((i8155PortA_ >> 4) & 0x0F);
     const int tDiv = int(i8155TimerLo_) | (int(i8155TimerHi_ & 0x3F) << 8);
     if (tDiv >= 32 && tDiv <= 512) {
-        dco2Clk *= (1.0 + 1.25 * (1.0 / 102.0 - 1.0 / double(tDiv)));
+        // IC32a drops 1 IC33 prescaler pulse per 8155 timer count (Service Manual p. 28)
+        dco2Clk *= (1.0 - 1.0 / double(tDiv));
     }
 
     float voiceSum = 0.0f;

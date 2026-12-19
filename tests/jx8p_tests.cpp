@@ -295,6 +295,35 @@ int main(int argc, char** argv) {
                   "XMod::Sync2 applies unipolar AM gating on top of hard sync cleanly");
         }
 
+        // Regression JX8P-008: IC32a gates the IC33 DCO2 prescaler with 8155 TIMER OUT (Service Manual p. 28)
+        {
+            jx8p::JX8PAnalog swallowAn;
+            constexpr double kSr = 48000.0;
+            setupAnalogVoice(swallowAn, kSr, 2272, 2251, 0x42, 0x2D);
+            const double expectedHz = 1.0e6 / 2251.0 * (1.0 - 1.0 / 102.0);
+            float l = 0.0f, r = 0.0f, prev = 0.0f;
+            for (int i = 0; i < 4800; ++i) swallowAn.renderSample(l, r);
+            double first = -1.0, last = -1.0;
+            int crossings = 0;
+            bool armed = false;
+            for (int i = 0; i < 96000; ++i) {
+                swallowAn.renderSample(l, r);
+                if (l < -0.1f) armed = true;
+                if (armed && prev < 0.0f && l >= 0.0f) {
+                    last = double(i - 1) + double(prev / (prev - l));
+                    if (first < 0.0) first = last;
+                    ++crossings;
+                    armed = false;
+                }
+                prev = l;
+            }
+            const double audioHz = double(crossings - 1) * kSr / (last - first);
+            const double telemetryHz = swallowAn.getVoiceFreqHz(0, 1);
+            std::printf("  DCO2 pulse swallow: telemetry=%.3f Hz audio=%.3f Hz expected=%.3f Hz\n", telemetryHz, audioHz, expectedHz);
+            check(std::abs(telemetryHz - expectedHz) < 0.01 && std::abs(audioHz - expectedHz) < 0.05,
+                  "DCO2 clock drops 1 pulse per 8155 timer count");
+        }
+
         // Regression JX8P-004: the VCA follows the VCF. A closed VCA must not freeze VCF state.
         {
             jx8p::JX8PAnalog masterGated, vcaGated;
@@ -355,8 +384,11 @@ int main(int argc, char** argv) {
             for (double sr : { 48000.0, 96000.0 }) {
                 for (uint8_t portB : { uint8_t(0x62), uint8_t(0x72) }) {
                     const double fc = (portB == 0x62) ? 225.7 : 720.5;
-                    setupAnalogVoice(hpfOn, sr, 3125, 3125, portB, 0x2D);
-                    setupAnalogVoice(hpfOff, sr, 3125, 3125, 0x42, 0x2D);
+                    setupAnalogVoice(hpfOn, sr, 3100, 3100, portB, 0x2D);
+                    setupAnalogVoice(hpfOff, sr, 3100, 3100, 0x42, 0x2D);
+                    // Timer count 125 swallows 1 in 125 pulses: 1 MHz * 124/125 / 3100 = 320 Hz
+                    hpfOn.write8155(4, 125);
+                    hpfOff.write8155(4, 125);
                     std::vector<float> on(9600), off(9600);
                     for (int i = 0; i < 9600; ++i) {
                         hpfOn.renderSample(l, r);

@@ -88,7 +88,7 @@ CPU A streams two multiplexed channels to CPU B over SCI TXD -> 8031 RXD:
   - `0x0101` Port A: Hardware 3-stage binary octave dividers for DCO1 (`bits 3:0`) & DCO2 (`bits 7:4`): `0x0=16' (/8)`, `0x8=8' (/4)`, `0xC=4' (/2)`, `0xE=2' (/1)`
   - `0x0102` Port B: `bits 1:0` XMOD/Sync (`02=OFF, 03=SYNC1, 01=SYNC2, 00=XMOD`), `bits 5:4` HPF (`0–3`), `bits 7:6` Chorus (`40=OFF, 00=CHORUS I, 80=CHORUS II`)
   - `0x0103` Port C: DCO1 (`bits 2:0`) & DCO2 (`bits 5:3`) waveshaper select (`0=Noise, 6=Square, 5=Saw/Pulse`)
-  - `0x0104–0x0105` Timer: DCO2 sub-cent PLL fine-tune divider (`102 = 0x66` nominal; `64..247` spans `±12.5 cents` seamlessly via `1 + 1.25 * (1/102 - 1/div)`)
+  - `0x0104–0x0105` Timer: DCO2 pulse swallow. IC32a drops 1 IC33 prescaler pulse per timer count, so the DCO2 clock is scaled by `1 - 1/div` (`102 = 0x66` gives -17 cents; the firmware sets the DCO2 divider sharp by the same amount)
 - **`P2 = 0x02..0x05`**: 4× Intel 8253 PITs (Mode 3 square wave, 4.0 MHz master clock -> `1.0 MHz` at `8'`, `A4 = 440.14 Hz` at `M.TUNE = 440 Hz`)
   - `P2=2` ch 0..2: Voices 0–2 DCO1 | `P2=3` ch 0..2: Voices 3–5 DCO1
   - `P2=4` ch 0..2: Voices 0–2 DCO2 | `P2=5` ch 0..2: Voices 3–5 DCO2
