@@ -467,10 +467,6 @@ void JX8PAnalog::renderSample(float& outL, float& outR) {
             if (vs.phase2 >= 1.0) vs.phase2 -= 1.0;
         }
 
-        if (vs.vcaSm < 1e-5f && std::abs(vs.s4) < 1e-6f && kRes < 3.5f) {
-            continue;
-        }
-
         const float osc1 = renderOsc(vs.phase1, dt1, wf1, vs.lfsr);
         float syncCorr = 0.0f;
         double maxLook2 = 1.0;
