@@ -500,6 +500,9 @@ int runComprehensiveTests() {
             {
                 // Use pure sawtooth Init Tone for clean pitch-frequency measurement
                 proc.initPatch();
+                // One saw, no chorus: the chorus comb and the DCO2 beat add zero crossings to the (L+R)/2 sum
+                proc.apvts.getParameter("pg_32")->setValueNotifyingHost(0.0f);
+                proc.apvts.getParameter("pg_18")->setValueNotifyingHost(0.0f);
                 proc.setBendRangeIndex(3); // 7 semitones for huge unmistakable delta
                 proc.sendLocalKey(60, 110);
                 const double baseHz = estimateZeroCrossHz(proc, 14);
