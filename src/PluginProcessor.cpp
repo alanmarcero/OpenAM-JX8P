@@ -296,6 +296,10 @@ void OpenJX8PProcessor::reset() {
 }
 
 void OpenJX8PProcessor::enqueueCmd(const UiCmd& cmd) noexcept {
+    if (uiCmdFifo_.push(cmd)) return;
+    // Drain a full queue under the lock: a dropped key-up would leave the note stuck.
+    std::lock_guard<std::mutex> lock(boardMutex_);
+    drainUiCommandsLocked();
     (void)uiCmdFifo_.push(cmd);
 }
 
