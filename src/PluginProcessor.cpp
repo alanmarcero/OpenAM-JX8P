@@ -938,8 +938,21 @@ void OpenJX8PProcessor::sendMidiToActiveEngineLocked(const juce::MidiMessage& ms
     if (board_.hasRoms()) board_.sendMidiBytes(raw, size_t(sz));
 }
 
+void OpenJX8PProcessor::processBlockBypassed(juce::AudioBuffer<float>& buffer, juce::MidiBuffer&) {
+    // The host drops MIDI while bypassed, so a note-off sent then would be lost.
+    if (!bypassReleased_) {
+        std::unique_lock<std::mutex> lock(boardMutex_, std::try_to_lock);
+        if (lock.owns_lock()) {
+            sendPanicLocked();
+            bypassReleased_ = true;
+        }
+    }
+    buffer.clear();
+}
+
 void OpenJX8PProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages) {
     juce::ScopedNoDenormals noDenormals;
+    bypassReleased_ = false;
     const auto t0 = std::chrono::steady_clock::now();
     buffer.clear();
 

@@ -659,8 +659,8 @@ int runComprehensiveTests() {
         const char* mode = pass == 0 ? "standalone" : "ROM";
         OpenJX8PProcessor proc;
         proc.setTestStorageRoot(tmpRoot);
-        proc.setPlayConfigDetails(0, 2, 48000.0, 64);
-        proc.prepareToPlay(48000.0, 64);
+        proc.setPlayConfigDetails(0, 2, 48000.0, 256);
+        proc.prepareToPlay(48000.0, 256);
         if (pass == 1) check(proc.loadRomFromFile(juce::File(romDir)), "Stuck-note checks load the ROMs");
         proc.initPatch();
         juce::AudioBuffer<float> buf(2, 64);
@@ -690,6 +690,19 @@ int runComprehensiveTests() {
         std::printf("    (%s: note-off sent while the board lock was busy: played peak %.4f, tail peak %.6f)\n", mode, lockPlayed, lockTail);
         check(lockPlayed > 0.01f && lockTail < 1e-4f, pass == 0 ? "Standalone: a note-off sent while the board lock is busy still releases the note"
                                                                 : "ROM: a note-off sent while the board lock is busy still releases the note");
+
+        // The host drops MIDI while it bypasses the plugin, so a note-off sent then must not leave the note on
+        juce::MidiBuffer bypassOn;
+        bypassOn.addEvent(juce::MidiMessage::noteOn(1, 62, juce::uint8(100)), 7);
+        const float bypassPlayed = pumpBlocksPeak(proc, 40, &bypassOn);
+        juce::MidiBuffer bypassOff;
+        bypassOff.addEvent(juce::MidiMessage::noteOff(1, 62), 7);
+        proc.processBlockBypassed(buf, bypassOff);
+        pumpBlocksPeak(proc, 2 * 48000 / 256);
+        const float bypassTail = pumpBlocksPeak(proc, 24000 / 256);
+        std::printf("    (%s: note-off sent while bypassed: played peak %.4f, tail peak %.6f)\n", mode, bypassPlayed, bypassTail);
+        check(bypassPlayed > 0.01f && bypassTail < 1e-4f, pass == 0 ? "Standalone: a note-off sent while bypassed still releases the note"
+                                                                    : "ROM: a note-off sent while bypassed still releases the note");
     }
 
     tmpRoot.deleteRecursively();
