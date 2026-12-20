@@ -2205,47 +2205,61 @@ void OpenJX8PProcessor::rebuildPatchManagerBanks() {
         });
     };
 
-    auto scanFolder = [&](const juce::String& bankId, const juce::String& bankName, const juce::File& folder) {
+    const auto zipCache = patchManager_.zipCacheDirectory();
+    auto addFilesBank = [&](const juce::String& bankId, const juce::String& bankName, const juce::File& folder,
+                            const std::vector<juce::File>& files, bool readOnly) {
         suite::BankRecord b;
         b.id = bankId;
         b.name = bankName;
         b.kind = suite::BankKind::User;
-        b.readOnly = false;
+        b.readOnly = readOnly;
         b.originalIndex = bankOrderIdx;
         b.folderPath = folder;
-        if (folder.isDirectory()) {
-            auto files = folder.findChildFiles(juce::File::findFiles, false, "*.jx8ppatch;*.syx;*.xml");
-            sortFilesNatural(files);
-            int slot = 0;
-            for (const auto& f : files) {
-                suite::PatchRecord rec;
-                rec.uri = bankId + "::" + f.getFileNameWithoutExtension();
-                rec.bankId = bankId;
-                rec.bankIndex = bankOrderIdx;
-                rec.slotIndex = slot++;
-                rec.name = f.getFileNameWithoutExtension();
-                rec.nativeCategory = inferNativeCategory(rec.name);
-                rec.stdCategory = suite::mapNativeCategoryToStandard(rec.nativeCategory, rec.name);
-                rec.readOnly = false;
-                rec.sourceFile = f;
-                juce::MemoryBlock bytes;
-                if (f.loadFileAsData(bytes) && bytes.getSize() > 0)
-                    rec.contentHash = suite::fnv1a64(bytes.getData(), bytes.getSize());
-                b.patches.push_back(std::move(rec));
-            }
+        int slot = 0;
+        for (const auto& f : files) {
+            suite::PatchRecord rec;
+            rec.uri = bankId + "::" + f.getFileNameWithoutExtension();
+            rec.bankId = bankId;
+            rec.bankIndex = bankOrderIdx;
+            rec.slotIndex = slot++;
+            rec.name = f.getFileNameWithoutExtension();
+            rec.nativeCategory = inferNativeCategory(rec.name);
+            rec.stdCategory = suite::mapNativeCategoryToStandard(rec.nativeCategory, rec.name);
+            rec.readOnly = readOnly;
+            rec.sourceFile = f;
+            juce::MemoryBlock bytes;
+            if (f.loadFileAsData(bytes) && bytes.getSize() > 0)
+                rec.contentHash = suite::fnv1a64(bytes.getData(), bytes.getSize());
+            b.patches.push_back(std::move(rec));
         }
         ++bankOrderIdx;
         banks.push_back(std::move(b));
     };
+    auto scanFolder = [&](const juce::String& bankId, const juce::String& bankName, const juce::File& folder,
+                          bool readOnly = false, bool recursive = true) {
+        const auto files = suite::PatchBankManager::collectPatchFiles(
+            folder, ".jx8ppatch;.syx;.mid;.xml", zipCache, recursive);
+        addFilesBank(bankId, bankName, folder, files, readOnly);
+    };
 
     scanFolder("user_default", "User", userBanksRoot_.getChildFile("User"));
     if (userBanksRoot_.isDirectory()) {
+        const auto rootFiles = suite::PatchBankManager::collectPatchFiles(
+            userBanksRoot_, ".jx8ppatch;.syx;.mid;.xml", zipCache, false);
+        if (!rootFiles.empty())
+            addFilesBank("user_root", "UserBanks Root", userBanksRoot_, rootFiles, false);
         auto subs = userBanksRoot_.findChildFiles(juce::File::findDirectories, false);
         sortFilesNatural(subs);
         for (const auto& sub : subs) {
             if (sub.getFileName() == "User") continue;
             scanFolder("user_" + sub.getFileName(), sub.getFileName(), sub);
         }
+    }
+    for (const auto& src : patchManager_.externalSources()) {
+        if (!src.enabled) continue;
+        const juce::File target(src.path);
+        if (!target.exists()) continue;
+        scanFolder("ext_" + src.id, target.getFileNameWithoutExtension(), target, true, true);
     }
     patchManager_.setBanks(std::move(banks));
 }
