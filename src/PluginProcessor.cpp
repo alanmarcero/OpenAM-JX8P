@@ -948,6 +948,7 @@ void OpenJX8PProcessor::processBlockBypassed(juce::AudioBuffer<float>& buffer, j
     if (!bypassReleased_) {
         std::unique_lock<std::mutex> lock(boardMutex_, std::try_to_lock);
         if (lock.owns_lock()) {
+            deferredMidi_.clear();
             sendPanicLocked();
             bypassReleased_ = true;
         }
