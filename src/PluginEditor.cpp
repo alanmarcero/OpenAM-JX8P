@@ -1148,6 +1148,10 @@ void OpenJX8PEditor::toggleBrowserOverlay(bool show) {
             proc_.deleteUserPatchBank(id);
             populateBankSelector();
         };
+        cb.onRescan = [this]() {
+            proc_.rebuildPatchManagerBanks();
+            populateBankSelector();
+        };
         cb.onClose = [this]() {
             if (patchBrowser_ != nullptr) patchBrowser_->setVisible(false);
         };
