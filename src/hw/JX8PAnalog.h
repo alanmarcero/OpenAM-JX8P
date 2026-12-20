@@ -87,6 +87,7 @@ private:
         double phase1 = 0.0;
         double phase2 = 0.0;
         uint32_t lfsr = 0x12345678u;
+        uint32_t lfsr2 = 0x9E3779B9u;
 
         // Smoothed S&H voltages (0..1)
         float mix2Sm = 0.0f;
@@ -103,6 +104,13 @@ private:
         // Cached IR3R05 TPT gain G (invalidated when vcfSm changes or sampleRate updates)
         float cachedVcfSm = -1.0f;
         float cachedG     = 0.0f;
+
+        // 2x/4x oversampling half-band stages for the VCF and drive/output tanh stages
+        struct HalfBand {
+            float u0[5] = {}, u1[5] = {}, d0[5] = {}, d1[5] = {}, dp = 0.0f;
+            void reset() noexcept { *this = HalfBand{}; }
+        };
+        HalfBand hb1{}, hb2{};
     };
 
     double sampleRate_ = 48000.0;
@@ -158,6 +166,7 @@ private:
     float chorusWetAlpha_ = 0.0014f;
     float dcR_ = 0.9987f;
     float noiseSrScale_ = 1.0f;
+    int   vcfOs_ = 4;
     float hpfAlpha_[4]{ 0.0f, 0.990f, 0.971f, 0.914f };
 
     void updateCoefficients() noexcept;

@@ -73,6 +73,7 @@ void JX8PAnalog::updateCoefficients() noexcept {
     bbdLpf_.a3_2 = float(g * g * a1_2);
     dcR_ = float(std::exp(-2.0 * kPi * 10.0 * invSr));
     noiseSrScale_ = float(std::sqrt(sr / 44100.0));
+    vcfOs_ = (sr < 60000.0) ? 4 : ((sr < 120000.0) ? 2 : 1);
 
     // Verified May 1985 Service Manual p. 28 IC50/IC58 RC HPF: 47 kOhm with 0.047 / 0.015 / 0.0047 uF
     static constexpr double kHpfHz[4] = { 0.0, 72.1, 225.8, 720.5 };
@@ -81,6 +82,10 @@ void JX8PAnalog::updateCoefficients() noexcept {
         hpfAlpha_[s] = float(std::exp(-2.0 * kPi * kHpfHz[s] * invSr));
     }
     for (int v = 0; v < 6; ++v) voices_[v].cachedVcfSm = -1.0f;
+    for (int v = 0; v < 6; ++v) {
+        voices_[v].hb1.reset();
+        voices_[v].hb2.reset();
+    }
 }
 
 void JX8PAnalog::reset() {
@@ -123,6 +128,7 @@ void JX8PAnalog::reset() {
     for (int v = 0; v < 6; ++v) {
         voices_[v] = VoiceState{};
         voices_[v].lfsr = 0x13579BDFu ^ uint32_t((v + 1) * 0x2468ACE1u);
+        voices_[v].lfsr2 = 0x9E3779B9u ^ uint32_t((v + 1) * 0x85EBCA6Bu);
         voices_[v].phase1 = double(v) * 0.167;
         voices_[v].phase2 = double(v) * 0.231;
         voices_[v].cutoffTrim = kCutoffSpread[v];
@@ -369,9 +375,10 @@ float JX8PAnalog::renderOsc(double phase, double dt, Wave wf, uint32_t& lfsr,
             return (s + float(1.0 - 2.0 * kPw)) * 0.85f;
         }
         case Wave::Noise: {
-            const uint32_t bit = lfsr & 1u;
-            lfsr >>= 1;
-            if (bit != 0u) lfsr ^= 0xB4BCD35Cu;
+            // Xorshift32 produces uncorrelated white noise at every sample rate.
+            lfsr ^= lfsr << 13;
+            lfsr ^= lfsr >> 17;
+            lfsr ^= lfsr << 5;
             return (float(int32_t(lfsr)) * (1.0f / 2147483648.0f)) * 0.85f * noiseSrScale_;
         }
     }
@@ -509,7 +516,7 @@ void JX8PAnalog::renderSample(float& outL, float& outR) {
                 syncCorr += 0.5f * jumpNext * float(wNext * wNext);
             }
         }
-        float osc2 = renderOsc(vs.phase2, dt2, wf2, vs.lfsr, synced && wf2 != Wave::Noise, maxLook2) + syncCorr;
+        float osc2 = renderOsc(vs.phase2, dt2, wf2, vs.lfsr2, synced && wf2 != Wave::Noise, maxLook2) + syncCorr;
 
         // Verified Manual p. 15 & Service Manual p. 28: SYNC 2 engages SYNC + METAL (XMOD) together
         // Unipolar positive-half AM preserves the DCO-2 carrier alongside AM sidebands.
@@ -520,59 +527,113 @@ void JX8PAnalog::renderSample(float& outL, float& outR) {
 
         const float mixed = (osc1 * mix1Sm_ + osc2 * vs.mix2Sm) * 0.46f;
 
-        // IR3R05 24 dB/oct 4-pole ZDF OTA low-pass filter (exact (1-G) feedback state + 2-iter NR)
+        // IR3R05 24 dB/oct 4-pole ZDF OTA low-pass filter, oversampled to 176.4-192 kHz with both tanh stages.
+        const int os = vcfOs_;
+        const double fos = sampleRate_ * double(os);
         if (vs.vcfSm != vs.cachedVcfSm) {
             vs.cachedVcfSm = vs.vcfSm;
             double fc = 18.0 * fastExp2(10.0 * double(vs.vcfSm)) * double(vs.cutoffTrim);
-            fc = std::clamp(fc, 16.0, sampleRate_ * 0.44);
-            const float g = float(fastTan(kPi * fc * invSr));
+            fc = std::clamp(fc, 16.0, fos * 0.44);
+            const float g = float(fastTan(kPi * fc / fos));
             vs.cachedG = g / (1.0f + g);
         }
         const float G = vs.cachedG;
+        const float G2 = G * G;
+        const float G3 = G2 * G;
+        const float G4 = G2 * G2;
         const float driveIn = mixed * bassComp;
-        float u;
-        if (kRes <= 1.0e-4f) {
-            u = fastTanhF(driveIn);
-        } else {
-            const float G2 = G * G;
-            const float G3 = G2 * G;
-            const float G4 = G2 * G2;
-            const float S = (1.0f - G) * (G3 * vs.s1 + G2 * vs.s2 + G * vs.s3 + vs.s4);
-            float y4Est = (G4 * driveIn + S) / (1.0f + kRes * G4);
-            bool converged = false;
-            float th = 0.0f;
-            for (int it = 0; it < 2; ++it) {
-                th = fastTanhF(driveIn - kRes * y4Est);
-                const float err = y4Est - G4 * th - S;
-                if (std::abs(err) < 1.0e-6f) { converged = true; break; }
-                const float dth = 1.0f - th * th;
-                y4Est -= err / (1.0f + kRes * G4 * dth);
+
+        static constexpr float kHbA0[4] = { 0.0472898531f, 0.3385179585f, 0.6552730688f, 0.8745126132f };
+        static constexpr float kHbA1[4] = { 0.1727806110f, 0.5069776792f, 0.7764899192f, 0.9589457184f };
+        auto hbAp4 = [](float x, float* t, const float* a) noexcept -> float {
+            const float y0 = a[0] * (x - t[1]) + t[0];
+            const float y1 = a[1] * (y0 - t[2]) + t[1];
+            const float y2 = a[2] * (y1 - t[3]) + t[2];
+            const float y3 = a[3] * (y2 - t[4]) + t[3];
+            t[0] = x; t[1] = y0; t[2] = y1; t[3] = y2; t[4] = y3;
+            return y3;
+        };
+        auto hbDown = [&](VoiceState::HalfBand& h, float a, float b) noexcept -> float {
+            const float y = 0.5f * (hbAp4(a, h.d0, kHbA0) + hbAp4(h.dp, h.d1, kHbA1));
+            h.dp = b;
+            return y;
+        };
+        auto stepVcf = [&](float in) noexcept -> float {
+            float u;
+            if (kRes <= 1.0e-4f) {
+                u = fastTanhF(in);
+            } else {
+                const float S = (1.0f - G) * (G3 * vs.s1 + G2 * vs.s2 + G * vs.s3 + vs.s4);
+                float y4Est = (G4 * in + S) / (1.0f + kRes * G4);
+                bool converged = false;
+                float th = 0.0f;
+                for (int it = 0; it < 2; ++it) {
+                    th = fastTanhF(in - kRes * y4Est);
+                    const float err = y4Est - G4 * th - S;
+                    if (std::abs(err) < 1.0e-6f) { converged = true; break; }
+                    const float dth = 1.0f - th * th;
+                    y4Est -= err / (1.0f + kRes * G4 * dth);
+                }
+                u = converged ? th : fastTanhF(in - kRes * y4Est);
             }
-            u = converged ? th : fastTanhF(driveIn - kRes * y4Est);
+            const float v1 = (u - vs.s1) * G;
+            const float y1 = v1 + vs.s1;
+            vs.s1 = y1 + v1;
+            const float v2 = (y1 - vs.s2) * G;
+            const float y2 = v2 + vs.s2;
+            vs.s2 = y2 + v2;
+            const float v3 = (y2 - vs.s3) * G;
+            const float y3 = v3 + vs.s3;
+            vs.s3 = y3 + v3;
+            const float v4 = (y3 - vs.s4) * G;
+            const float y4 = v4 + vs.s4;
+            vs.s4 = y4 + v4;
+            return fastTanhF(y4 * 1.15f);
+        };
+
+        float yOut = 0.0f;
+        if (os == 1) {
+            yOut = stepVcf(driveIn);
+        } else if (os == 2) {
+            const float u0 = hbAp4(driveIn, vs.hb1.u0, kHbA0);
+            const float u1 = hbAp4(driveIn, vs.hb1.u1, kHbA1);
+            yOut = hbDown(vs.hb1, stepVcf(u0), stepVcf(u1));
+        } else {
+            const float m0 = hbAp4(driveIn, vs.hb1.u0, kHbA0);
+            const float m1 = hbAp4(driveIn, vs.hb1.u1, kHbA1);
+            const float x0 = hbAp4(m0, vs.hb2.u0, kHbA0);
+            const float x1 = hbAp4(m0, vs.hb2.u1, kHbA1);
+            const float x2 = hbAp4(m1, vs.hb2.u0, kHbA0);
+            const float x3 = hbAp4(m1, vs.hb2.u1, kHbA1);
+            const float d0 = hbDown(vs.hb2, stepVcf(x0), stepVcf(x1));
+            const float d1 = hbDown(vs.hb2, stepVcf(x2), stepVcf(x3));
+            yOut = hbDown(vs.hb1, d0, d1);
         }
-
-        const float v1 = (u - vs.s1) * G;
-        const float y1 = v1 + vs.s1;
-        vs.s1 = y1 + v1;
-
-        const float v2 = (y1 - vs.s2) * G;
-        const float y2 = v2 + vs.s2;
-        vs.s2 = y2 + v2;
-
-        const float v3 = (y2 - vs.s3) * G;
-        const float y3 = v3 + vs.s3;
-        vs.s3 = y3 + v3;
-
-        const float v4 = (y3 - vs.s4) * G;
-        const float y4 = v4 + vs.s4;
-        vs.s4 = y4 + v4;
+        if (os >= 2) {
+            for (int i = 0; i < 5; ++i) {
+                vs.hb1.u0[i] = flushDenormal(vs.hb1.u0[i]);
+                vs.hb1.u1[i] = flushDenormal(vs.hb1.u1[i]);
+                vs.hb1.d0[i] = flushDenormal(vs.hb1.d0[i]);
+                vs.hb1.d1[i] = flushDenormal(vs.hb1.d1[i]);
+            }
+            vs.hb1.dp = flushDenormal(vs.hb1.dp);
+        }
+        if (os == 4) {
+            for (int i = 0; i < 5; ++i) {
+                vs.hb2.u0[i] = flushDenormal(vs.hb2.u0[i]);
+                vs.hb2.u1[i] = flushDenormal(vs.hb2.u1[i]);
+                vs.hb2.d0[i] = flushDenormal(vs.hb2.d0[i]);
+                vs.hb2.d1[i] = flushDenormal(vs.hb2.d1[i]);
+            }
+            vs.hb2.dp = flushDenormal(vs.hb2.dp);
+        }
 
         vs.s1 = flushDenormal(vs.s1);
         vs.s2 = flushDenormal(vs.s2);
         vs.s3 = flushDenormal(vs.s3);
         vs.s4 = flushDenormal(vs.s4);
         const float vcaGain = vs.vcaSm * vcaLvlSm_ * vs.gainTrim;
-        voiceSum += fastTanhF(y4 * 1.15f) * vcaGain;
+        voiceSum += yOut * vcaGain;
     }
 
     // Service Manual p. 28: the HPF filters the IC64 voice mix, after the VCAs
