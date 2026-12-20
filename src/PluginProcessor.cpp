@@ -186,6 +186,17 @@ void OpenJX8PProcessor::loadBundledPresetBanks() {
     }
 }
 
+bool OpenJX8PProcessor::seedAlanMCartridgeLocked() {
+    const auto* alanBank = findBundledBank(bundledBanks_, kAlanMBankId);
+    if (!board_.hasRoms() || alanBank == nullptr || alanBank->tones.empty()) return false;
+    // Preserve M-16C header bytes 0x000..0x09F while seeding the 32 tone slots.
+    auto cart = board_.cartRam();
+    for (size_t i = 0; i < 32 && i < alanBank->tones.size(); ++i)
+        std::memcpy(cart.data() + 0x0A0 + i * 59, alanBank->tones[i].data(), 59);
+    board_.loadCartRam(cart.data(), cart.size());
+    return true;
+}
+
 OpenJX8PProcessor::OpenJX8PProcessor()
     : AudioProcessor(BusesProperties()
                          .withOutput("Output", juce::AudioChannelSet::stereo(), true)),
@@ -228,12 +239,7 @@ OpenJX8PProcessor::OpenJX8PProcessor()
     ApvtsSyncBundle bundle;
     {
         std::lock_guard<std::mutex> lock(boardMutex_);
-        if (board_.hasRoms() && alanBank != nullptr && !alanBank->tones.empty()) {
-            // Preserve M-16C header bytes 0x000..0x09F while seeding the 32 tone slots.
-            auto cart = board_.cartRam();
-            for (size_t i = 0; i < 32 && i < alanBank->tones.size(); ++i)
-                std::memcpy(cart.data() + 0x0A0 + i * 59, alanBank->tones[i].data(), 59);
-            board_.loadCartRam(cart.data(), cart.size());
+        if (seedAlanMCartridgeLocked()) {
             board_.selectCartridgeSlot(0);
             activeBankId_ = kAlanMBankId;
             activeBankName_ = "Alan M Bank A";
@@ -1334,6 +1340,7 @@ bool OpenJX8PProcessor::tryLoadZip(const juce::File& zipFile) {
         std::lock_guard<std::mutex> lock(boardMutex_);
         loaded = board_.loadRoms(romA.data(), romA.size(), romB.data(), romB.size());
         if (loaded) {
+            seedAlanMCartridgeLocked();
             loadedRomPath_ = zipFile.getFullPathName();
             romSourceName_ = zipFile.getFileName();
             loadedRomSha256_ = sha;
@@ -1382,6 +1389,7 @@ bool OpenJX8PProcessor::tryLoadDirectory(const juce::File& dir) {
             std::lock_guard<std::mutex> lock(boardMutex_);
             loaded = board_.loadRoms(romA.data(), romA.size(), romB.data(), romB.size());
             if (loaded) {
+                seedAlanMCartridgeLocked();
                 loadedRomPath_ = dir.getFullPathName();
                 romSourceName_ = pairName;
                 loadedRomSha256_ = sha;
