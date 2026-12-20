@@ -304,6 +304,7 @@ private:
 
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
     void loadBundledPresetBanks();
+    bool seedAlanMCartridgeLocked();
     void applyStandalonePanelButtonLocked(jx8p::JX8PBoard::Button btn, bool down);
     void enqueueCmd(const UiCmd& cmd) noexcept;
     void drainUiCommandsLocked();

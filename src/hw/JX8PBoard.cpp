@@ -436,8 +436,15 @@ std::vector<uint8_t> JX8PBoard::drainMidiOut() {
 }
 
 void JX8PBoard::pushTone59ToHardware(const std::array<uint8_t, 59>& tone) {
+    if (!hasRoms()) {
+        restoreEditTone59(tone);
+        return;
+    }
+    // Drain any in-flight/queued PG-800 writes before restoring so CPU A stays byte-aligned
+    // and stale writes cannot overwrite the restored tone.
+    for (int i = 0; i < 20 && (!pg800Queue_.empty() || pg800Active_); ++i)
+        runMilliseconds(5.0);
     restoreEditTone59(tone);
-    if (!hasRoms()) return;
 
     // Temporarily enable SysEx receive so CPU A accepts the APR dump even when SYSEX is OFF.
     const uint8_t prevSysex = patchRam_[0x05A];
