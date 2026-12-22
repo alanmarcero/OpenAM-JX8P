@@ -253,7 +253,7 @@ static double portAOctaveDivisor(uint8_t nibble) {
 float JX8PAnalog::getVoiceFreqHz(int voice, int dco) const {
     const uint32_t div = getPitDivider(voice, dco);
     if (div < 2) return 0.0f;
-    double clk = kDcoMasterClockHz;
+    double clk = kDcoMasterClockHz * (masterTuneHz_ / 440.0);
     const uint8_t rangeNib = (dco == 0) ? (i8155PortA_ & 0x0F) : ((i8155PortA_ >> 4) & 0x0F);
     clk /= portAOctaveDivisor(rangeNib);
     if (dco == 1) {
@@ -423,8 +423,9 @@ void JX8PAnalog::renderSample(float& outL, float& outR) {
     const float kRes = resSm_ * resSm_ * 3.92f;
     const float bassComp = 1.0f + 0.30f * (kRes * 0.25f);
 
-    const double dco1Clk = kDcoMasterClockHz / portAOctaveDivisor(i8155PortA_ & 0x0F);
-    double dco2Clk = kDcoMasterClockHz / portAOctaveDivisor((i8155PortA_ >> 4) & 0x0F);
+    const double tunedClk = kDcoMasterClockHz * (masterTuneHz_ / 440.0);
+    const double dco1Clk = tunedClk / portAOctaveDivisor(i8155PortA_ & 0x0F);
+    double dco2Clk = tunedClk / portAOctaveDivisor((i8155PortA_ >> 4) & 0x0F);
     const int tDiv = int(i8155TimerLo_) | (int(i8155TimerHi_ & 0x3F) << 8);
     if (tDiv >= 32 && tDiv <= 512) {
         // IC32a drops 1 IC33 prescaler pulse per 8155 timer count (Service Manual p. 28)

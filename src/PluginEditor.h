@@ -242,6 +242,8 @@ private:
     int openMenuCount_ = 0;
     int hoverRepaints_ = 0;
     uint32_t blinkTick_ = 0;
+    uint64_t auditionGen_ = 0;
+    bool auditionActive_ = false;
     std::array<bool, 128> qwertyHeldNotes_{};
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(OpenJX8PEditor)

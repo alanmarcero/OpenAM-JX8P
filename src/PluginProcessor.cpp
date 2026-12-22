@@ -204,7 +204,22 @@ OpenJX8PProcessor::OpenJX8PProcessor()
     (void)suite::StandaloneAudioBridge::instance();
     mappedNoteForInput_.fill(-1);
     const auto& specs = jx8p::toneParamSpecs();
-    for (size_t i = 0; i < specs.size(); ++i) lastToneVal_[i] = specs[i].defaultVal7;
+    ccMasterVol_ = midiCc_.findEntry("master_volume");
+    ccTurboMidi_ = midiCc_.findEntry("turbo_midi");
+    ccPortaTime_ = midiCc_.findEntry("porta_time");
+    ccEditSlider_ = midiCc_.findEntry("edit_slider");
+    ccAftertouch_ = midiCc_.findEntry("aftertouch");
+    ccBendRange_ = midiCc_.findEntry("bend_range");
+    ccPortaOn_ = midiCc_.findEntry("porta_on");
+    ccKeyAssign_ = midiCc_.findEntry("key_assign_mode");
+    ccAtMode_ = midiCc_.findEntry("aftertouch_mode");
+    ccBendLfo_ = midiCc_.findEntry("bend_lfo_depth");
+    ccUniDetune_ = midiCc_.findEntry("unison_detune");
+    ccMasterTune_ = midiCc_.findEntry("master_tune");
+    for (size_t i = 0; i < specs.size(); ++i) {
+        lastToneVal_[i] = specs[i].defaultVal7;
+        ccTone_[i] = midiCc_.findEntry(specs[i].apvtsId);
+    }
 
     userBanksRoot_ = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
                          .getChildFile("Alan Marcero")
@@ -296,6 +311,9 @@ void OpenJX8PProcessor::prepareToPlay(double sampleRate, int) {
 
 void OpenJX8PProcessor::reset() {
     std::lock_guard<std::mutex> lock(boardMutex_);
+    pendingEditTapHead_ = 0;
+    pendingEditTapCount_ = 0;
+    pendingEditTapWaitMs_ = 0.0;
     sendPanicLocked();
     safetyLimiter_.reset();
     midiOutFramer_.reset();
@@ -609,12 +627,32 @@ void OpenJX8PProcessor::drainUiCommandsLocked() {
             case UiCmd::Type::SelectEditParam: {
                 const uint8_t pid = uint8_t(std::clamp(c.i1, 0, 47));
                 standalone_.setEditMode(7, pid);
+                pendingEditTapHead_ = 0;
+                pendingEditTapCount_ = 0;
+                pendingEditTapWaitMs_ = 0.0;
+                const int sidx = jx8p::findToneSpecIndexByParam(pid);
+                if (board_.hasRoms() && sidx >= 0) {
+                    const uint8_t code = jx8p::toneParamSpecs()[size_t(sidx)].editCode;
+                    const int d1 = code / 10;
+                    const int d2 = code % 10;
+                    if (board_.getEditMode() != 7) {
+                        pendingEditTaps_[size_t(pendingEditTapCount_++)] = jx8p::JX8PBoard::Button::Edit;
+                    }
+                    if (d1 >= 1 && d1 <= 9 && d2 >= 1 && d2 <= 9) {
+                        pendingEditTaps_[size_t(pendingEditTapCount_++)] = static_cast<jx8p::JX8PBoard::Button>(d1 - 1);
+                        pendingEditTaps_[size_t(pendingEditTapCount_++)] = static_cast<jx8p::JX8PBoard::Button>(d2 - 1);
+                    }
+                    if (pendingEditTapCount_ > 0) {
+                        board_.tapButton(pendingEditTaps_[0], 35.0);
+                        pendingEditTapHead_ = 1;
+                        pendingEditTapWaitMs_ = 45.0;
+                    }
+                }
                 const uint8_t curVal = board_.hasRoms() ? board_.getCurrentParamValue(pid)
                                                         : standalone_.getToneParam(pid);
                 const float norm = float(curVal) / 127.0f;
                 standalone_.setEditSlider(norm);
                 board_.setEditSlider(norm);
-                const int sidx = jx8p::findToneSpecIndexByParam(pid);
                 if (sidx >= 0) {
                     const auto& sp = jx8p::toneParamSpecs()[size_t(sidx)];
                     setToastLocked(juce::String(sp.editCode) + " " + sp.fullName + ": "
@@ -654,10 +692,24 @@ void OpenJX8PProcessor::drainUiCommandsLocked() {
     }
 }
 
+void OpenJX8PProcessor::tickPendingEditTapsLocked(double elapsedMs) {
+    if (pendingEditTapHead_ >= pendingEditTapCount_) return;
+    pendingEditTapWaitMs_ -= elapsedMs;
+    if (pendingEditTapWaitMs_ > 0.0) return;
+    if (!board_.hasRoms()) {
+        pendingEditTapHead_ = 0;
+        pendingEditTapCount_ = 0;
+        pendingEditTapWaitMs_ = 0.0;
+        return;
+    }
+    board_.tapButton(pendingEditTaps_[size_t(pendingEditTapHead_++)], 35.0);
+    pendingEditTapWaitMs_ = 45.0;
+}
+
 void OpenJX8PProcessor::syncApvtsToEngineLocked() {
     const auto& specs = jx8p::toneParamSpecs();
     for (size_t i = 0; i < specs.size(); ++i) {
-        const int v = std::clamp(int(std::lround(midiCc_.valueFor(specs[i].apvtsId))), 0, 127);
+        const int v = std::clamp(int(std::lround(MidiCcMapping::valueForEntry(ccTone_[i]))), 0, 127);
         if (v != lastToneVal_[i]) {
             lastToneVal_[i] = v;
             board_.setWorkRamParam(specs[i].paramIndex, uint8_t(v));
@@ -667,60 +719,82 @@ void OpenJX8PProcessor::syncApvtsToEngineLocked() {
         }
     }
 
-    const float pt = std::clamp(midiCc_.valueFor("porta_time"), 0.0f, 1.0f);
+    const float pt = std::clamp(MidiCcMapping::valueForEntry(ccPortaTime_), 0.0f, 1.0f);
     if (std::abs(pt - lastPortaTimeApvts_) > 0.002f) {
         lastPortaTimeApvts_ = pt;
         board_.setPortamentoTime(pt);
         standalone_.setPortamentoTime(pt);
     }
-    const float es = std::clamp(midiCc_.valueFor("edit_slider"), 0.0f, 1.0f);
+    const float es = std::clamp(MidiCcMapping::valueForEntry(ccEditSlider_), 0.0f, 1.0f);
     if (std::abs(es - lastEditSliderApvts_) > 0.002f) {
         lastEditSliderApvts_ = es;
         board_.setEditSlider(es);
         standalone_.setEditSlider(es);
     }
-    const float at = std::clamp(midiCc_.valueFor("aftertouch"), 0.0f, 1.0f);
+    const float at = std::clamp(MidiCcMapping::valueForEntry(ccAftertouch_), 0.0f, 1.0f);
     if (std::abs(at - lastAftertouchApvts_) > 0.002f) {
         lastAftertouchApvts_ = at;
         board_.setAftertouch(at);
         standalone_.setAftertouchSlider(at);
     }
-    const int br = std::clamp(int(std::lround(midiCc_.valueFor("bend_range"))), 0, 3);
+    const int br = std::clamp(int(std::lround(MidiCcMapping::valueForEntry(ccBendRange_))), 0, 3);
     if (br != lastBendRangeApvts_) {
         lastBendRangeApvts_ = br;
         board_.setBendRangeIndex(br);
         standalone_.setBendRangeIndex(br);
     }
-    const bool po = midiCc_.valueFor("porta_on") > 0.5f;
+    const bool po = MidiCcMapping::valueForEntry(ccPortaOn_) > 0.5f;
     if (po != lastPortaOnApvts_) {
         lastPortaOnApvts_ = po;
         board_.setPortamentoOn(po);
         standalone_.setPortamentoOn(po);
     }
-    const int ka = std::clamp(int(std::lround(midiCc_.valueFor("key_assign_mode"))), 0, 5);
+    const int ka = std::clamp(int(std::lround(MidiCcMapping::valueForEntry(ccKeyAssign_))), 0, 5);
     if (ka != lastKeyAssignApvts_) {
         lastKeyAssignApvts_ = ka;
         standalone_.setKeyAssignMode(ka);
+        if (board_.hasRoms()) {
+            const auto ipr = jx8p::JX8PSysex::encodeLevel2Ipr(
+                3, jx8p::keyAssignIndexToHwCode(ka), uint8_t(board_.getBasicMidiChannel()));
+            board_.sendMidiBytes(ipr.data(), ipr.size());
+        }
     }
-    const int am = std::clamp(int(std::lround(midiCc_.valueFor("aftertouch_mode"))), 0, 3);
+    const int am = std::clamp(int(std::lround(MidiCcMapping::valueForEntry(ccAtMode_))), 0, 3);
     if (am != lastAtModeApvts_) {
         lastAtModeApvts_ = am;
         standalone_.setAftertouchMode(am);
+        if (board_.hasRoms()) {
+            static constexpr uint8_t kAtCodes[4] = { 0, 1, 2, 4 };
+            const auto ipr = jx8p::JX8PSysex::encodeLevel2Ipr(
+                4, kAtCodes[am], uint8_t(board_.getBasicMidiChannel()));
+            board_.sendMidiBytes(ipr.data(), ipr.size());
+        }
     }
-    const int bl = std::clamp(int(std::lround(midiCc_.valueFor("bend_lfo_depth"))), 0, 127);
+    const int bl = std::clamp(int(std::lround(MidiCcMapping::valueForEntry(ccBendLfo_))), 0, 127);
     if (bl != lastBendLfoApvts_) {
         lastBendLfoApvts_ = bl;
         standalone_.setBendLfoDepth(uint8_t(bl));
+        if (board_.hasRoms()) {
+            const auto ipr = jx8p::JX8PSysex::encodeLevel2Ipr(
+                5, uint8_t(bl), uint8_t(board_.getBasicMidiChannel()));
+            board_.sendMidiBytes(ipr.data(), ipr.size());
+        }
     }
-    const int ud = std::clamp(int(std::lround(midiCc_.valueFor("unison_detune"))), 0, 127);
+    const int ud = std::clamp(int(std::lround(MidiCcMapping::valueForEntry(ccUniDetune_))), 0, 127);
     if (ud != lastUniDetuneApvts_) {
         lastUniDetuneApvts_ = ud;
         standalone_.setUnisonDetune(uint8_t(ud));
+        if (board_.hasRoms()) {
+            const auto ipr = jx8p::JX8PSysex::encodeLevel2Ipr(
+                6, uint8_t(ud), uint8_t(board_.getBasicMidiChannel()));
+            board_.sendMidiBytes(ipr.data(), ipr.size());
+        }
     }
-    const float mt = std::clamp(midiCc_.valueFor("master_tune"), 436.0f, 448.0f);
+    const float mt = std::clamp(MidiCcMapping::valueForEntry(ccMasterTune_), 436.0f, 448.0f);
     if (std::abs(mt - lastMasterTuneApvts_) > 0.05f) {
         lastMasterTuneApvts_ = mt;
         standalone_.setMasterTuneHz(double(mt));
+        board_.analogMut().setMasterTuneHz(double(mt));
     }
 }
 
@@ -740,10 +814,15 @@ OpenJX8PProcessor::ApvtsSyncBundle OpenJX8PProcessor::captureEngineToApvtsLocked
     b.editSlider = useRom ? board_.getEditSlider() : standalone_.getEditSlider();
     b.aftertouch = useRom ? board_.getAftertouch() : standalone_.getAftertouchSlider();
     b.keyAssign = useRom ? jx8p::keyAssignHwCodeToIndex(board_.getKeyAssignMode()) : standalone_.getKeyAssignMode();
-    b.atMode = standalone_.getAftertouchMode();
+    if (useRom) {
+        const uint8_t mask = board_.getAftertouchMask();
+        b.atMode = (mask & 4u) ? 3 : ((mask & 2u) ? 2 : ((mask & 1u) ? 1 : 0));
+    } else {
+        b.atMode = standalone_.getAftertouchMode();
+    }
     b.bendLfo = int(standalone_.getBendLfoDepth());
     b.uniDetune = int(standalone_.getUnisonDetune());
-    b.masterTuneHz = float(standalone_.getMasterTuneHz());
+    b.masterTuneHz = float(useRom ? board_.analog().getMasterTuneHz() : standalone_.getMasterTuneHz());
 
     lastBendRangeApvts_ = b.bendRange;
     lastPortaOnApvts_ = b.portaOn;
@@ -987,8 +1066,8 @@ void OpenJX8PProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
     }
 
     const auto rt = rtSettings_.read();
-    const float masterGain = std::clamp(midiCc_.valueFor("master_volume"), 0.0f, 1.5f);
-    const bool turbo = (midiCc_.valueFor("turbo_midi") > 0.5f) && rt.turboMidi;
+    const float masterGain = std::clamp(MidiCcMapping::valueForEntry(ccMasterVol_), 0.0f, 1.5f);
+    const bool turbo = (MidiCcMapping::valueForEntry(ccTurboMidi_) > 0.5f) && rt.turboMidi;
     board_.setTurboSerial(turbo);
 
     drainUiCommandsLocked();
@@ -1026,6 +1105,7 @@ void OpenJX8PProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
         sendMidiToActiveEngineLocked(metadata.getMessage(), rt);
     }
     if (cursor < numSamples) renderSlice(cursor, numSamples - cursor);
+    tickPendingEditTapsLocked(double(numSamples) * 1000.0 / std::max(1.0, sampleRate_));
 
     // Apply unified master_volume strictly ONCE before SafetyLimiter.
     // It glides for 10 ms, so a change does not step at the block edge.
@@ -2045,7 +2125,7 @@ void OpenJX8PProcessor::refreshSnapshotLocked() {
     s.modWheel = modWheelNorm_;
     s.bendLfoDepth = standalone_.getBendLfoDepth();
     s.unisonDetune = standalone_.getUnisonDetune();
-    s.masterTuneHz = standalone_.getMasterTuneHz();
+    s.masterTuneHz = board_.hasRoms() ? board_.analog().getMasterTuneHz() : standalone_.getMasterTuneHz();
 
     int curProg = int(s.activeToneNum & 0x1F);
     if (s.activeBank == 3) curProg = 32 + int(s.activeToneNum & 0x1F);

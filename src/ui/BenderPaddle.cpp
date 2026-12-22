@@ -55,6 +55,7 @@ void PerformanceWheelBay::releasePitchSpring() {
     if (hadClassic) {
         classicModY_ = 0.0f;
         setModTriggerInternal(false);
+        setModInternal(0.0f);
     }
     repaint();
 }
