@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #include "hw/JX8PBoard.h"
 #include "hw/JX8PStandaloneEngine.h"
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <fstream>
