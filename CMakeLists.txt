@@ -19,6 +19,7 @@ project(OpenJX8P VERSION ${PLUGIN_VERSION} LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+add_compile_options($<$<AND:$<CXX_COMPILER_ID:MSVC>,$<COMPILE_LANGUAGE:CXX>>:/Zc:lambda>)
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 include(OpenAMSuite)
@@ -170,6 +171,7 @@ if(OPENJX8P_BUILD_PLUGIN)
             Jx8pPresetData
             juce::juce_audio_utils
             juce::juce_gui_extra
+            $<$<PLATFORM_ID:Linux>:atomic>
         PUBLIC
             juce::juce_recommended_config_flags)
 
@@ -202,6 +204,7 @@ if(OPENJX8P_BUILD_PLUGIN)
             Jx8pPresetData
             juce::juce_audio_utils
             juce::juce_gui_extra
+            $<$<PLATFORM_ID:Linux>:atomic>
             juce::juce_recommended_config_flags)
         add_test(NAME jx8p_ui_suite_checks COMMAND OpenJX8PShot --demo --norom --test-ui)
     endif()
