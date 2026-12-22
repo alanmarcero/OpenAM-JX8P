@@ -37,6 +37,8 @@ public:
 
     void reset();
     void setSampleRate(double sr);
+    void setMasterTuneHz(double hz) noexcept { masterTuneHz_ = std::clamp(hz, 415.0, 466.0); }
+    double getMasterTuneHz() const noexcept { return masterTuneHz_; }
 
     // ---- Hardware bus interface driven by CPU B (Intel 8031) ----
     // P2 = 0x01: uPD8155H I/O & Timer
@@ -114,6 +116,7 @@ private:
     };
 
     double sampleRate_ = 48000.0;
+    double masterTuneHz_ = 440.0;
 
     // 4x 8253 PIT chips (3 channels each)
     PitChannel pit_[4][3]{};

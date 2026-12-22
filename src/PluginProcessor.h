@@ -308,6 +308,7 @@ private:
     void applyStandalonePanelButtonLocked(jx8p::JX8PBoard::Button btn, bool down);
     void enqueueCmd(const UiCmd& cmd) noexcept;
     void drainUiCommandsLocked();
+    void tickPendingEditTapsLocked(double elapsedMs);
     void syncApvtsToEngineLocked();
     ApvtsSyncBundle captureEngineToApvtsLocked();
     void applyApvtsBundleUnlocked(const ApvtsSyncBundle& b, bool preserveLocked);
@@ -329,6 +330,19 @@ private:
     std::array<jx8p::Tone59, 32> cartSramTones_{};
 
     MidiCcMapping midiCc_{ apvts };
+    const MidiCcMapping::Entry* ccMasterVol_ = nullptr;
+    const MidiCcMapping::Entry* ccTurboMidi_ = nullptr;
+    const MidiCcMapping::Entry* ccPortaTime_ = nullptr;
+    const MidiCcMapping::Entry* ccEditSlider_ = nullptr;
+    const MidiCcMapping::Entry* ccAftertouch_ = nullptr;
+    const MidiCcMapping::Entry* ccBendRange_ = nullptr;
+    const MidiCcMapping::Entry* ccPortaOn_ = nullptr;
+    const MidiCcMapping::Entry* ccKeyAssign_ = nullptr;
+    const MidiCcMapping::Entry* ccAtMode_ = nullptr;
+    const MidiCcMapping::Entry* ccBendLfo_ = nullptr;
+    const MidiCcMapping::Entry* ccUniDetune_ = nullptr;
+    const MidiCcMapping::Entry* ccMasterTune_ = nullptr;
+    std::array<const MidiCcMapping::Entry*, jx8p::kToneParamCount> ccTone_{};
     suite::StateUndoManager undo_;
     suite::AbCompareSlots abSlots_;
     suite::ExtendedSettings extSettings_;
@@ -341,6 +355,10 @@ private:
     juce::MemoryBlock clipboardBlock_;
 
     suite::SpscRing<UiCmd, 256> uiCmdFifo_;
+    std::array<jx8p::JX8PBoard::Button, 4> pendingEditTaps_{};
+    int pendingEditTapHead_ = 0;
+    int pendingEditTapCount_ = 0;
+    double pendingEditTapWaitMs_ = 0.0;
     juce::MidiBuffer deferredMidi_; // MIDI from blocks that missed boardMutex_, played at the next block
     mutable suite::TripleBuffer<JX8PUiSnapshotPod> snapPodBuf_;
 

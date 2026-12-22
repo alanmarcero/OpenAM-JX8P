@@ -193,6 +193,9 @@ OpenJX8PEditor::OpenJX8PEditor(OpenJX8PProcessor& processor)
                                0.0f, 2, { "OFF", "ON", "", "" });
     portaOnSw_->onValueChanged = [this](const juce::String&, float norm) { proc_.setPortamentoOn(norm >= 0.5f); };
 
+    const bool scrollOn = proc_.getExtendedSettings().scrollWheelEnabled;
+    for (auto* c : cheekControls_) c->setScrollWheelEnabled(scrollOn);
+
     // ---- 4) Lower-Left JX-8P-Inspired Pitch/Mod Wheel Bay (+ Classic Bender Option) ----
     wheelBay_.setClassicBenderMode(proc_.getExtendedSettings().useClassicBender);
     wheelBay_.setScrollWheelEnabled(proc_.getExtendedSettings().scrollWheelEnabled);
@@ -242,6 +245,10 @@ OpenJX8PEditor::OpenJX8PEditor(OpenJX8PProcessor& processor)
 
 OpenJX8PEditor::~OpenJX8PEditor() {
     stopTimer();
+    if (auditionActive_) {
+        auditionActive_ = false;
+        proc_.triggerAuditionChord(false);
+    }
     juce::PopupMenu::dismissAllActiveMenus();
     fileChooser_.reset();
     releaseAllPerformanceInputs();
@@ -1115,8 +1122,17 @@ void OpenJX8PEditor::toggleBrowserOverlay(bool show) {
             refreshFromProcessorNow();
         };
         cb.onAutoAudition = [this]() {
+            const uint64_t gen = ++auditionGen_;
+            if (auditionActive_)
+                proc_.triggerAuditionChord(false);
             proc_.triggerAuditionChord(true);
-            proc_.triggerAuditionChord(false);
+            auditionActive_ = true;
+            juce::Timer::callAfterDelay(280, [safe = juce::Component::SafePointer<OpenJX8PEditor>(this), gen]() {
+                if (safe == nullptr || safe->auditionGen_ != gen)
+                    return;
+                safe->auditionActive_ = false;
+                safe->proc_.triggerAuditionChord(false);
+            });
         };
         cb.onSavePatch = [this](const juce::String& name, const juce::String& category) {
             proc_.saveCurrentPatchToUserBank(name, category, "user_default");

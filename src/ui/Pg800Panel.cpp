@@ -190,8 +190,29 @@ void Pg800Panel::syncFromSnapshot(const JX8PUiSnapshot& snap) {
     protectBtn_.setToggleState(snap.internalProtect, juce::dontSendNotification);
     protectBtn_.setButtonText(snap.internalProtect ? "PROT ON" : "PROTECT");
 
+    bool telemDirty = (snap.cartridgeInserted != lastSnap_.cartridgeInserted)
+                   || (snap.internalProtect != lastSnap_.internalProtect)
+                   || (snap.chorusMode != lastSnap_.chorusMode)
+                   || (snap.hpfStep != lastSnap_.hpfStep)
+                   || (snap.dco1Wave != lastSnap_.dco1Wave)
+                   || (snap.dco2Wave != lastSnap_.dco2Wave)
+                   || (snap.xmodMode != lastSnap_.xmodMode)
+                   || (std::abs(snap.peakL - lastSnap_.peakL) > 0.002f)
+                   || (std::abs(snap.peakR - lastSnap_.peakR) > 0.002f)
+                   || (snap.params != lastSnap_.params);
+    if (!telemDirty) {
+        for (int v = 0; v < 6; ++v) {
+            if (snap.voices[size_t(v)].active != lastSnap_.voices[size_t(v)].active
+                || std::abs(snap.voices[size_t(v)].vcaCv - lastSnap_.voices[size_t(v)].vcaCv) > 0.01f
+                || snap.voices[size_t(v)].active) {
+                telemDirty = true;
+                break;
+            }
+        }
+    }
     lastSnap_ = snap;
-    repaint(telemetryRect_.toNearestInt());
+    if (telemDirty)
+        repaint(telemetryRect_.toNearestInt());
 }
 
 void Pg800Panel::resized() {
