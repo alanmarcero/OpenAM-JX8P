@@ -15,7 +15,7 @@ inline bool isMenuTrigger(const juce::MouseEvent& e) noexcept {
     return e.mods.isPopupMenu() || e.mods.isAltDown();
 }
 
-// Calibrated 1985 Roland JX-8P & May 1985 PG-800 palette (sampled from SynthMania macros).
+// Calibrated 1985 JX-8P & May 1985 PG-800 palette (sampled from SynthMania macros).
 namespace Palette {
     inline const juce::Colour kTopBarBg      { 0xff161514 };
     inline const juce::Colour kTopBarBorder  { 0xff2d2a27 };
@@ -99,7 +99,7 @@ public:
                                 bool darkerSlope = false);
     static void drawVerticalSeam(juce::Graphics& g, float x, float y0, float y1);
     static void drawHorizontalSeam(juce::Graphics& g, float x0, float x1, float y, bool brightTop = true);
-    static void drawRolandJx8pEmblem(juce::Graphics& g, juce::Rectangle<float> area, const JX8PLook& look);
+    static void drawJx8pEmblem(juce::Graphics& g, juce::Rectangle<float> area, const JX8PLook& look);
     static void drawPg800Emblem(juce::Graphics& g, juce::Rectangle<float> area, const JX8PLook& look);
     static void drawRedSlitLed(juce::Graphics& g, juce::Rectangle<float> slit, bool lit);
     static void drawSliderTroughAndCap(juce::Graphics& g, juce::Rectangle<float> area,

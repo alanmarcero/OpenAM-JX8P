@@ -71,7 +71,7 @@ juce::String VfdDisplay::currentText() const {
 }
 
 uint16_t VfdDisplay::glyphMask14(char ch) noexcept {
-    // Roland JX-8P VFD envelope polarity symbols (normal 'j' and inverted 'k').
+    // JX-8P VFD envelope polarity symbols (normal 'j' and inverted 'k').
     if (ch == 'j') return kSegK | kSegJ | kSegM;
     if (ch == 'k') return kSegH | kSegK | kSegM;
 

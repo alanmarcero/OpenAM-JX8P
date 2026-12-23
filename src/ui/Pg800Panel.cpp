@@ -8,7 +8,7 @@ namespace jx8p_ui {
 Pg800Panel::Pg800Panel(OpenJX8PProcessor& proc, const JX8PLook& look)
     : proc_(proc), look_(look) {
     setOpaque(true);
-    setTitle("Roland PG-800 Programmer Deck");
+    setTitle("PG-800 Programmer Deck");
 
     const auto& specs = jx8p::toneParamSpecs();
     for (size_t i = 0; i < specs.size(); ++i) {
@@ -319,7 +319,7 @@ void Pg800Panel::resized() {
 
 void Pg800Panel::paintModuleBox(juce::Graphics& g, const ModuleBox& box) const {
     const auto r = box.rect;
-    // Crisp 1.2 px Roland PG-800 white silkscreen border with header gap.
+    // Crisp 1.2 px PG-800 white silkscreen border with header gap.
     const auto font = look_.condensedBold(11.5f).withExtraKerningFactor(0.08f);
     juce::GlyphArrangement ga;
     ga.addLineOfText(font, box.title, 0.0f, 0.0f);

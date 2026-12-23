@@ -52,7 +52,7 @@ DroppedFilePlan classifyDroppedFiles(const juce::StringArray& paths) {
 }
 
 OpenJX8PEditor::OpenJX8PEditor(OpenJX8PProcessor& processor)
-    : AudioProcessorEditor(&processor), proc_(processor) {
+    : AudioProcessorEditor(&processor), proc_(processor), unisonStrip_(processor.apvts) {
     setLookAndFeel(&look_);
     setWantsKeyboardFocus(true);
     setTitle("OpenAM-JX8P Synthesizer");
@@ -109,11 +109,11 @@ OpenJX8PEditor::OpenJX8PEditor(OpenJX8PProcessor& processor)
     };
 
     wireTopBtn(loadRomBtn_, jx8p_ui::Palette::kTopBarSurface, jx8p_ui::Palette::kTopBarInk,
-               "Load your own Roland JX-8P v2.1 EPROMs (jx8p21a.rom + jx8-21b.rom or .zip)");
+               "Load your own JX-8P v2.1 EPROMs (jx8p21a.rom + jx8-21b.rom or .zip)");
     loadRomBtn_.onClick = [this]() { openRomChooser(); };
 
     wireTopBtn(importSyxBtn_, jx8p_ui::Palette::kTopBarSurface, jx8p_ui::Palette::kTopBarInk,
-               "Import Roland JX-8P .syx or .mid SysEx tones");
+               "Import JX-8P .syx or .mid SysEx tones");
     importSyxBtn_.onClick = [this]() { openSysexImportChooser(); };
 
     wireTopBtn(saveSyxBtn_, jx8p_ui::Palette::kTopBarSurface, jx8p_ui::Palette::kTopBarInk,
@@ -133,7 +133,7 @@ OpenJX8PEditor::OpenJX8PEditor(OpenJX8PProcessor& processor)
     redoBtn_.onClick = [this]() { proc_.performRedo(); refreshFromProcessorNow(); };
 
     wireTopBtn(pg800ToggleBtn_, jx8p_ui::Palette::kTopBarSurface, jx8p_ui::Palette::kTopBarInk,
-               "Expand / Collapse Authentic May 1985 Roland PG-800 Programmer Deck");
+               "Expand / Collapse Authentic May 1985 PG-800 Programmer Deck");
     pg800ToggleBtn_.setClickingTogglesState(false);
     pg800ToggleBtn_.onClick = [this]() { setPg800Expanded(!pg800Expanded_); };
 
@@ -209,12 +209,50 @@ OpenJX8PEditor::OpenJX8PEditor(OpenJX8PProcessor& processor)
     keyboard_.onAftertouchDrag = [this](float norm) { proc_.setAftertouch(norm); };
     stage_.addAndMakeVisible(keyboard_);
 
-    // ---- 6) Collapsible Authentic May 1985 Roland PG-800 Deck ----
+    // ---- 6) Collapsible Authentic May 1985 PG-800 Deck ----
     pg800_.onParamContextMenu = [this](const juce::String& id, juce::Component& anchor, const juce::MouseEvent&) {
         showParamMenu(id, anchor);
     };
     pg800_.setScrollWheelEnabled(proc_.getExtendedSettings().scrollWheelEnabled);
     stage_.addChildComponent(pg800_);
+
+    // ---- 6b) Front-Panel Analog Unison Module on the Upper Pewter Deck ----
+    {
+        suite::AnalogUnisonStrip::Theme ut;
+        ut.layout = suite::AnalogUnisonStrip::LayoutKind::CompactBox;
+        ut.controlKind = suite::AnalogUnisonStrip::ControlKind::HorizontalFader;
+        ut.wellTop = jx8p_ui::Palette::kMembraneTop;
+        ut.wellBot = jx8p_ui::Palette::kMembraneBot;
+        ut.wellBorder = jx8p_ui::Palette::kMembraneRule.withAlpha(0.70f);
+        ut.ruleCol = jx8p_ui::Palette::kCeruleanInk;
+        ut.headerInk = jx8p_ui::Palette::kSilverInk;
+        ut.labelInk = jx8p_ui::Palette::kSilverInk.withAlpha(0.92f);
+        ut.valueInk = jx8p_ui::Palette::kVfdCore;
+        ut.btnOffTop = juce::Colour(0xff52565e);
+        ut.btnOffBot = juce::Colour(0xff3e4249);
+        ut.btnOnTop = jx8p_ui::Palette::kCoralPad;
+        ut.btnOnBot = jx8p_ui::Palette::kCoralPad.darker(0.22f);
+        ut.analogOnTop = jx8p_ui::Palette::kSkyBluePad;
+        ut.analogOnBot = jx8p_ui::Palette::kSkyBluePad.darker(0.22f);
+        ut.ledOff = jx8p_ui::Palette::kLedOff;
+        ut.ledOn = jx8p_ui::Palette::kLedRuby;
+        ut.ledCore = jx8p_ui::Palette::kLedCore;
+        ut.slotBg = jx8p_ui::Palette::kTroughDark;
+        ut.trackFill = jx8p_ui::Palette::kVfdEmerald;
+        ut.capTop = jx8p_ui::Palette::kCapTop;
+        ut.capBot = jx8p_ui::Palette::kCapDark;
+        ut.capAccent = jx8p_ui::Palette::kSliderPip;
+        unisonStrip_.setTheme(ut);
+        unisonStrip_.setScrollWheelEnabled(proc_.getExtendedSettings().scrollWheelEnabled);
+        unisonStrip_.fontProvider = [this](float h, bool mono) {
+            return mono ? look_.monoMedium(h) : look_.condensedBold(h).withExtraKerningFactor(0.05f);
+        };
+        unisonStrip_.onParamContextMenu = [this](const juce::String& id, juce::Component& anchor, const juce::MouseEvent&) {
+            showParamMenu(id, anchor);
+        };
+        unisonStrip_.onUndoCheckpoint = [this](const char* lbl) { proc_.pushUndoCheckpoint(lbl); };
+        stage_.addAndMakeVisible(unisonStrip_);
+    }
 
     buildMembraneGeometry();
     buildEditMapGeometry();
@@ -252,6 +290,7 @@ OpenJX8PEditor::~OpenJX8PEditor() {
     juce::PopupMenu::dismissAllActiveMenus();
     fileChooser_.reset();
     releaseAllPerformanceInputs();
+    unisonStrip_.cancelActiveGesture();
     pg800_.cancelAllGestures();
     for (auto* c : cheekControls_) c->cancelActiveGesture();
     if (patchBrowser_ != nullptr) patchBrowser_->setLookAndFeel(nullptr);
@@ -490,7 +529,7 @@ void OpenJX8PEditor::buildEditMapGeometry() {
         std::vector<std::tuple<uint8_t, uint8_t, const char*>> entries;
     };
 
-    // Authentic 59-entry 1985 Roland JX-8P printed EDIT MAP (sm_017.jpg) across 5 cols x 2 tiers.
+    // Authentic 59-entry 1985 JX-8P printed EDIT MAP (sm_017.jpg) across 5 cols x 2 tiers.
     const std::array<ColSpec, 10> cols = {{
         { "DCO-1",   { {11,0,"11 RANG"}, {12,1,"12 WAVE"}, {13,2,"13 TUNE"}, {14,3,"14 LFO"},  {15,4,"15 ENV"} } },
         { "DCO-2",   { {21,5,"21 RANG"}, {22,6,"22 WAVE"}, {23,7,"23 XMOD"}, {24,8,"24 TUNE"}, {25,9,"25 FINE"}, {26,10,"26 LFO"}, {27,11,"27 ENV"} } },
@@ -554,8 +593,9 @@ void OpenJX8PEditor::layoutStageChildren() {
     panicBtn_.setBounds(1296, 5, 56, 24);
     topMeterRect_ = { 1360, 6, 70, 22 };
 
-    // ---- 2) Center Flush Smoked-Black 16-Char NEC FIP16A5 VFD ----
+    // ---- 2) Center Flush Smoked-Black 16-Char NEC FIP16A5 VFD + Right-Side Analog Unison Module ----
     vfd_.setBounds(584, 112, 392, 68);
+    unisonStrip_.setBounds(1004, 108, 368, 76);
 
     // ---- 3) Left-Cheek Hardware Sliders & Switches ----
     volSlider_->setBounds(20, 178, 44, 130);
@@ -572,7 +612,7 @@ void OpenJX8PEditor::layoutStageChildren() {
     // ---- 5) 61-Key Keybed over Dark Black Dust Felt ----
     keyboard_.setBounds(178, 460, 1212, 228);
 
-    // ---- 6) Collapsible Authentic May 1985 Roland PG-800 Deck ----
+    // ---- 6) Collapsible Authentic May 1985 PG-800 Deck ----
     pg800_.setBounds(0, kCollapsedH, kLogicalW, kExpandedH - kCollapsedH);
 
     // Apply uniform scale transform to stage_ so resizing never letterboxes or distorts proportions.
@@ -660,8 +700,8 @@ void OpenJX8PEditor::rebuildStaticBgIfNeeded(double scaleFactor) {
         g.fillRect(rl.x, float(kTopBarH) + 2.0f, 12.0f, 1.2f);
     }
 
-    // ---- 3) Top-Left Authentic 1985 Roland JX-8P Branding (clean uncluttered right pewter deck!) ----
-    JX8PLook::drawRolandJx8pEmblem(g, { 200.0f, 64.0f, 286.0f, 120.0f }, look_);
+    // ---- 3) Top-Left OpenAM JX-8P Branding ----
+    JX8PLook::drawJx8pEmblem(g, { 200.0f, 64.0f, 286.0f, 120.0f }, look_);
 
     // Subtle folded-metal horizon catch-light running horizontally across the sloped upper deck
     juce::ColourGradient foldBand(juce::Colour(0x16fff8f0), 176.0f, 44.0f,
@@ -888,9 +928,9 @@ void OpenJX8PEditor::paintDynamicMembrane(juce::Graphics& g) const {
         g.drawText(cell.label, cell.rect, juce::Justification::centredLeft, false);
     }
 
-    // 4) Optional unobtrusive status toast on the clean upper-right pewter deck (only when non-empty)
+    // 4) Optional unobtrusive status toast above VFD (only when non-empty)
     if (lastSnap_.statusToast.isNotEmpty()) {
-        const juce::Rectangle<float> toast(1012.0f, 162.0f, 352.0f, 24.0f);
+        const juce::Rectangle<float> toast(584.0f, 78.0f, 392.0f, 24.0f);
         g.setColour(juce::Colour(0xdc141917));
         g.fillRoundedRectangle(toast, 3.0f);
         g.setColour(Palette::kVfdEmerald.withAlpha(0.65f));
@@ -1024,6 +1064,7 @@ void OpenJX8PEditor::syncUiFromSnapshot(const JX8PUiSnapshot& snap) {
 
     wheelBay_.setFromHost(snap.pitchBend, snap.modWheel, snap.modPush);
     keyboard_.setActiveNotes(snap.activeNotes);
+    unisonStrip_.syncFromProcessor();
     if (pg800Expanded_) pg800_.syncFromSnapshot(snap);
 
     const char bankPrefix = (snap.activeBank == 0) ? 'C' : (snap.activeBank == 1 ? 'I' : 'P');
@@ -1203,6 +1244,7 @@ void OpenJX8PEditor::toggleSettingsOverlay(bool show) {
         wheelBay_.setClassicBenderMode(next.useClassicBender);
         wheelBay_.setScrollWheelEnabled(next.scrollWheelEnabled);
         pg800_.setScrollWheelEnabled(next.scrollWheelEnabled);
+        unisonStrip_.setScrollWheelEnabled(next.scrollWheelEnabled);
         for (auto* c : cheekControls_) c->setScrollWheelEnabled(next.scrollWheelEnabled);
         refreshFromProcessorNow();
     };
@@ -1226,7 +1268,7 @@ void OpenJX8PEditor::toggleSettingsOverlay(bool show) {
 // ---- SafePointer-Protected Async FileChoosers (Bug #5: zero raw-[this] UAFs!) ----
 void OpenJX8PEditor::openRomChooser() {
     fileChooser_ = std::make_unique<juce::FileChooser>(
-        "Select Roland JX-8P v2.1 ROMs (jx8p21a.rom / jx8-21b.rom / .zip)",
+        "Select JX-8P v2.1 ROMs (jx8p21a.rom / jx8-21b.rom / .zip)",
         juce::File::getSpecialLocation(juce::File::userDocumentsDirectory), "*.rom;*.bin;*.zip");
     juce::Component::SafePointer<OpenJX8PEditor> safe(this);
     fileChooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
@@ -1242,7 +1284,7 @@ void OpenJX8PEditor::openRomChooser() {
 
 void OpenJX8PEditor::openSysexImportChooser() {
     fileChooser_ = std::make_unique<juce::FileChooser>(
-        "Import Roland JX-8P SysEx / Patch (.syx, .mid, .jx8ppatch)",
+        "Import JX-8P SysEx / Patch (.syx, .mid, .jx8ppatch)",
         juce::File::getSpecialLocation(juce::File::userDocumentsDirectory), "*.syx;*.mid;*.jx8ppatch;*.zip");
     juce::Component::SafePointer<OpenJX8PEditor> safe(this);
     fileChooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
@@ -1258,7 +1300,7 @@ void OpenJX8PEditor::openSysexImportChooser() {
 
 void OpenJX8PEditor::openSysexExportChooser() {
     fileChooser_ = std::make_unique<juce::FileChooser>(
-        "Export Roland JX-8P APR SysEx Tone (.syx)",
+        "Export JX-8P APR SysEx Tone (.syx)",
         juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("jx8p_tone.syx"), "*.syx");
     juce::Component::SafePointer<OpenJX8PEditor> safe(this);
     fileChooser_->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,

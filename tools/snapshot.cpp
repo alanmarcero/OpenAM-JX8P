@@ -415,6 +415,24 @@ int runComprehensiveTests() {
             check(ed->pg800Panel().allParamControls().size() == 47 && checkNoOverlap(pgRects),
                   "All 44 Tone + 3 Level-2 PG-800 controls + MANUAL/WRITE buttons non-overlapping");
 
+            // Front-panel Analog Unison module non-overlap + defaults + Model/Body/Vintage menu + DSP verification
+            {
+                auto& us = ed->unisonStrip();
+                bool uniNoOverlap = !us.getBounds().intersects(ed->vfdDisplay().getBounds())
+                                 && !us.getBounds().intersects(ed->keyboardView().getBounds());
+                for (const auto& p : ed->membranePads()) {
+                    if (p.rect.intersects(us.getBounds().toFloat())) uniNoOverlap = false;
+                }
+                check(uniNoOverlap, "Front-panel Analog Unison module has zero overlap with VFD, pads, or keybed");
+                us.syncFromProcessor();
+                check(!us.isUnisonEnabled() && us.unisonModel() == 1,
+                      "Analog Unison defaults to OFF and Analog 60% (model=1)");
+                juce::PopupMenu analogMenu;
+                us.buildAnalogModeMenu(analogMenu);
+                check(analogMenu.getNumItems() >= 5,
+                      "Analog Unison right-click menu exposes Model, Body, and Vintage items");
+            }
+
             // GlyphArrangement text-fit check on membrane pad labels using exact rendered font sizes
             jx8p_ui::JX8PLook testLook;
             bool textFits = true;
@@ -461,6 +479,26 @@ int runComprehensiveTests() {
                     ctrl->mouseDrag(makeEvent(*ctrl, { ctr.x, ctr.y - 18.0f }, juce::ModifierKeys::leftButtonModifier));
                     ctrl->mouseUp(makeEvent(*ctrl, { ctr.x, ctr.y - 18.0f }, juce::ModifierKeys::noModifiers));
                     if ((rec.begins - bBefore) != 1 || (rec.ends - eBefore) != 1) rightClickSafe = false;
+                }
+                {
+                    auto& us = ed->unisonStrip();
+                    for (int idx = 0; idx < 3; ++idx) {
+                        const auto ctr = us.dialBounds(idx).getCentre();
+                        const int bBefore = rec.begins;
+                        const int eBefore = rec.ends;
+                        us.mouseDown(makeEvent(us, ctr, juce::ModifierKeys::leftButtonModifier));
+                        us.mouseDrag(makeEvent(us, { ctr.x + 14.0f, ctr.y }, juce::ModifierKeys::leftButtonModifier));
+                        us.mouseUp(makeEvent(us, { ctr.x + 14.0f, ctr.y }, juce::ModifierKeys::noModifiers));
+                        if ((rec.begins - bBefore) != 1 || (rec.ends - eBefore) != 1) rightClickSafe = false;
+                        us.mouseDoubleClick(makeEvent(us, ctr, juce::ModifierKeys::leftButtonModifier, 2));
+                    }
+                    const auto uCtr = us.unisonButtonBounds().getCentre();
+                    us.mouseDown(makeEvent(us, uCtr, juce::ModifierKeys::leftButtonModifier));
+                    us.mouseUp(makeEvent(us, uCtr, juce::ModifierKeys::noModifiers));
+                    check(us.isUnisonEnabled(), "Unison toggle button enables Analog Unison");
+                    us.mouseDown(makeEvent(us, uCtr, juce::ModifierKeys::leftButtonModifier));
+                    us.mouseUp(makeEvent(us, uCtr, juce::ModifierKeys::noModifiers));
+                    check(!us.isUnisonEnabled(), "Unison toggle button returns Analog Unison to OFF");
                 }
                 check(rightClickSafe && rec.nestedErrors == 0 && rec.unmatchedEndErrors == 0
                           && rec.activeCount == 0 && rec.valuesOutsideGesture == 0,
@@ -564,7 +602,7 @@ int runComprehensiveTests() {
                 const bool classicActive = wb.pitchValue() > 0.2f && wb.modTriggerValue();
                 wb.mouseUp(makeEvent(wb, bCtr, juce::ModifierKeys::noModifiers));
                 check(classicActive && std::abs(wb.pitchValue()) < 1e-4f && !wb.modTriggerValue(),
-                      "Classic Roland Bender mode drives pitch bend + LFO push and spring-returns cleanly");
+                      "Classic Bender mode drives pitch bend + LFO push and spring-returns cleanly");
                 ed->setClassicBenderMode(false);
                 proc.allNotesOff();
                 pumpBlocksPeak(proc, 4);

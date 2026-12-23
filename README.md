@@ -1,21 +1,22 @@
 # OpenAM-JX8P
 
-Cross-platform JUCE 8 emulator of the **1985 Roland JX-8P** 6-voice dual-CPU programmable analog polyphonic synthesizer and **May 1985 Roland PG-800** hardware programmer, packaged as **VST3**, **AU** (macOS Universal), **LV2** (Linux), **CLAP**, and **Standalone**.
+Cross-platform JUCE 8 emulator of the **1985 JX-8P** 6-voice dual-CPU programmable analog polyphonic synthesizer and **May 1985 PG-800** hardware programmer with an integrated multi-voice **Analog Unison** stage, packaged as **VST3**, **AU** (macOS Universal), **LV2** (Linux), **CLAP**, and **Standalone**.
 
-- **Ready to play on cold boot (Zero ROMs required):** Ships with **664 verified Roland JX-8P SysEx presets** (**`Alan M Bank A`** — 32 curated JP-08 patches by Alan Marcero — plus 632 open-web 1985 presets) driven directly through the real 6-voice `JX8PAnalog` silicon (`4x 8253` DCOs, `IR3R05` 4-pole OTA VCF/VCA, 4-step RC HPF, and `MN3009` + `MN3101` stereo BBD chorus) via the pure C++17 `JX8PStandaloneEngine`.
-- **Optional BYOR Dual-CPU Hardware Emulation:** Load your own legally dumped Roland JX-8P v2.1 EPROMs (`jx8p21a.rom` + `jx8-21b.rom`) to boot both original microcontrollers (`Hitachi HD6303R` CPU A + `Intel 8031` CPU B) in lockstep at 1.0 MHz.
+- **Ready to play on cold boot (Zero ROMs required):** Ships with **664 verified JX-8P SysEx presets** (**`Alan M Bank A`** — 32 curated JP-08 patches by Alan Marcero — plus 632 open-web 1985 presets) driven directly through the real 6-voice `JX8PAnalog` silicon (`4x 8253` DCOs, `IR3R05` 4-pole OTA VCF/VCA, 4-step RC HPF, and `MN3009` + `MN3101` stereo BBD chorus) via the pure C++17 `JX8PStandaloneEngine`.
+- **Optional BYOR Dual-CPU Hardware Emulation:** Load your own legally dumped JX-8P v2.1 EPROMs (`jx8p21a.rom` + `jx8-21b.rom`) to boot both original microcontrollers (`Hitachi HD6303R` CPU A + `Intel 8031` CPU B) in lockstep at 1.0 MHz.
+- **Analog Unison Ensemble:** Zero-allocation 2–12 voice stereo Analog Unison module on the upper pewter deck (`Classic`, `Analog 60%`, and `Analog Full` modes, `0–50 ct` detune, `0–100%` concave equal-power stereo spread, ZDF fundamental low-end Body anchor, and per-card Vintage drift via right-click on the mode switch).
 
-*Unofficial preservation project: not made, endorsed, or supported by Roland Corporation.*
+*Unofficial preservation project: unaffiliated with, endorsed by, or supported by any hardware manufacturer.*
 
-![OpenAM-JX8P 1985 Roland JX-8P front panel](docs/screenshots/preview.png)
+![OpenAM-JX8P 1985 JX-8P front panel](docs/screenshots/preview.png)
 
 [Install plugins with OpenVST Manager](https://github.com/alanmarcero/alan-m-OpenVSTManager-releases/releases/latest) | [All plugins at alanmarcero.com/plugins](https://alanmarcero.com/plugins)
 
-## Built-in May 1985 Roland PG-800 Programmer
+## Built-in May 1985 PG-800 Programmer
 
-Click **PG-800** in the top studio bar to expand the authentic 46-control **Roland PG-800** programmer deck directly beneath the 61-key keybed (23 continuous sliders, 18 detented slide switches including the 2-position `VCA MODE` and 3-position `CHORUS`/`LFO WAVE`, 3 fluted rotary knobs, `MANUAL`/`WRITE` pushbuttons, Level 2 controls, and the separated Live Silicon Telemetry Bay).
+Click **PG-800** in the top studio bar to expand the authentic 46-control **PG-800** programmer deck directly beneath the 61-key keybed (23 continuous sliders, 18 detented slide switches including the 2-position `VCA MODE` and 3-position `CHORUS`/`LFO WAVE`, 3 fluted rotary knobs, `MANUAL`/`WRITE` pushbuttons, Level 2 controls, and the separated Live Silicon Telemetry Bay).
 
-![OpenAM-JX8P expanded May 1985 Roland PG-800 programmer](docs/screenshots/pg800-programmer.png)
+![OpenAM-JX8P expanded May 1985 PG-800 programmer](docs/screenshots/pg800-programmer.png)
 
 ## Pre-Bundled JX-8P Presets (664 Tones, Zero EPROMs)
 
@@ -33,7 +34,7 @@ All bundled `.syx` banks live under [`presets/`](presets/) with SHA-256 verifica
 
 ## Optional Bring Your Own ROM (Dual-CPU v2.1 Mode)
 
-No proprietary Roland firmware ROM binaries are included in this repository. To switch from Standalone Silicon mode into full dual-CPU hardware emulation, drop your own legally dumped Roland JX-8P v2.1 EPROM pair (or `.zip` containing both) onto the window, click **LOAD ROM**, or place them in one of the auto-discovered folders:
+No proprietary firmware ROM binaries are included in this repository. To switch from Standalone Silicon mode into full dual-CPU hardware emulation, drop your own legally dumped JX-8P v2.1 EPROM pair (or `.zip` containing both) onto the window, click **LOAD ROM**, or place them in one of the auto-discovered folders:
 
 | File | Description | Size |
 |---|---|---|
@@ -66,7 +67,7 @@ See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) and [`docs/SYSEX.md`](docs/SY
 
 ## Building from Source
 
-Requires CMake 3.22+ and a C11/C++17 compiler. `OPENJX8P_BUILD_PLUGIN` defaults to **`ON`** in `CMakeLists.txt` (formats: `VST3`, `CLAP`, `Standalone`, plus `AU` on macOS Universal `arm64;x86_64` and `LV2` on Linux). Pass `-DOPENJX8P_JUCE_DIR=/path/to/JUCE` to use a local JUCE 8 checkout, or `-DJX8P_TRADEMARK_FREE=ON` to swap Roland branding on the faceplate to `OpenAM-JX8P`.
+Requires CMake 3.22+ and a C11/C++17 compiler. `OPENJX8P_BUILD_PLUGIN` defaults to **`ON`** in `CMakeLists.txt` (formats: `VST3`, `CLAP`, `Standalone`, plus `AU` on macOS Universal `arm64;x86_64` and `LV2` on Linux). Pass `-DOPENJX8P_JUCE_DIR=/path/to/JUCE` to use a local JUCE 8 checkout.
 
 ```bash
 cmake -B build -DCMAKE_BUILD_TYPE=Release
@@ -95,4 +96,4 @@ On Windows:
 
 ## License
 
-Source code is licensed under the [Mozilla Public License 2.0 (MPL-2.0)](LICENSE). Embedded fonts under `fonts/` are licensed under the SIL Open Font License 1.1 (`fonts/OFL-*.txt`). Historical third-party `.syx` preset dumps under `presets/` are excluded from the MPL-2.0 grant (see [`presets/README.md`](presets/README.md)). Roland, JX-8P, PG-800, and M-16C are trademarks of Roland Corporation and are used solely for factual reference.
+Source code is licensed under the [Mozilla Public License 2.0 (MPL-2.0)](LICENSE). Embedded fonts under `fonts/` are licensed under the SIL Open Font License 1.1 (`fonts/OFL-*.txt`). Historical third-party `.syx` preset dumps under `presets/` are excluded from the MPL-2.0 grant (see [`presets/README.md`](presets/README.md)).

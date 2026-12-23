@@ -63,7 +63,7 @@ int main(int argc, char** argv) {
         std::string verVfd = verBoard.getVfdText();
         std::printf("  VFD version mode: [%s]\n", verVfd.c_str());
         check(verVfd.find("2.1") != std::string::npos && verVfd.find("DEC 04/84") != std::string::npos,
-              "Authentic Roland firmware version banner ' 2.1   DEC 04/84' displayed");
+              "Authentic firmware version banner ' 2.1   DEC 04/84' displayed");
     }
 
     // 3. Test Front Panel Switch Matrix: select Tone 17 ('SOUNDTRACK'!)
@@ -112,7 +112,7 @@ int main(int argc, char** argv) {
     }
     std::printf("  Audio peak L=%.4f R=%.4f, stereo chorus delta=%.2f\n", peakL, peakR, diffSum);
     check(peakL > 0.05f && peakR > 0.05f && peakL <= 1.0f, "Audio output clean and audible");
-    check(diffSum > 1.0f, "Roland BBD Stereo Chorus produces true L/R stereo spread");
+    check(diffSum > 1.0f, "MN3009 BBD Stereo Chorus produces true L/R stereo spread");
 
     // 5. Release MIDI note and verify envelope decays
     board.sendMidiNoteOff(0, 69);

@@ -14,14 +14,14 @@
 namespace jx8p {
 
 /**
- * Complete hardware-level Roland JX-8P dual-CPU motherboard emulator:
+ * Complete hardware-level JX-8P dual-CPU motherboard emulator:
  *   - CPU A: Hitachi HD6303R @ 1.0 MHz executing 16 KB jx8p21a.rom
  *   - CPU B: Intel 8031 @ 12.0 MHz (1.0 MHz cycles) executing 8 KB jx8-21b.rom
  *   - Inter-CPU 31,250 bps serial link (CPU A SCI TX -> CPU B UART RX)
  *   - Hardware MIDI IN (CPU A SCI RX) & MIDI OUT (CPU B UART TX)
  *   - NEC FIP16A5 16-char Vacuum Fluorescent Display (P1.4/P1.5)
  *   - NEC uPD7001 4-channel 8-bit serial ADC (P1.0-P1.3)
- *   - Roland PG-800 bit-banged hardware programmer interface (P1.7/P2.0/P2.1)
+ *   - PG-800 bit-banged hardware programmer interface (P1.7/P2.0/P2.1)
  *   - 8x8 Front Panel switch matrix ($4000-$4007) & active-low LED latch ($6000)
  *   - 2 KB Working/Keyscan RAM ($8000-$87FF), 2 KB Battery-Backed Patch SRAM ($A000-$A7FF),
  *     2 KB Virtual M-16C Memory Cartridge ($2000-$27FF)
@@ -235,7 +235,7 @@ private:
     bool    adcDoutBit_ = false;
     bool    adcReading_ = false;
 
-    // Roland PG-800 bit-banged serial queue (P1.7=CLK, P2.0=DATA, P2.1=/REQ)
+    // PG-800 bit-banged serial queue (P1.7=CLK, P2.0=DATA, P2.1=/REQ)
     FixedByteRing<1024> pg800Queue_;
     bool    pg800Active_ = false;
     uint8_t pg800Shift_  = 0;

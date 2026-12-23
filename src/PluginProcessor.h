@@ -6,6 +6,8 @@
 #include "hw/JX8PStandaloneEngine.h"
 #include "hw/JX8PSysex.h"
 #include "suite/AbSlots.h"
+#include "suite/AnalogUnisonEnsemble.h"
+#include "suite/AnalogUnisonStrip.h"
 #include "suite/ExtendedSettings.h"
 #include "suite/ExtendedSettingsDialog.h"
 #include "suite/LastSessionState.h"
@@ -157,7 +159,7 @@ public:
     ~OpenJX8PProcessor() override;
 
     void prepareToPlay(double sampleRate, int samplesPerBlock) override;
-    void releaseResources() override {}
+    void releaseResources() override;
     void reset() override;
     bool isBusesLayoutSupported(const BusesLayout& layouts) const override;
     void processBlock(juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
@@ -342,11 +344,19 @@ private:
     const MidiCcMapping::Entry* ccBendLfo_ = nullptr;
     const MidiCcMapping::Entry* ccUniDetune_ = nullptr;
     const MidiCcMapping::Entry* ccMasterTune_ = nullptr;
+    const MidiCcMapping::Entry* ccUnisonOn_ = nullptr;
+    const MidiCcMapping::Entry* ccUnisonModel_ = nullptr;
+    const MidiCcMapping::Entry* ccUnisonVoices_ = nullptr;
+    const MidiCcMapping::Entry* ccUnisonDetune_ = nullptr;
+    const MidiCcMapping::Entry* ccUnisonSpread_ = nullptr;
+    const MidiCcMapping::Entry* ccUnisonBody_ = nullptr;
+    const MidiCcMapping::Entry* ccUnisonVintage_ = nullptr;
     std::array<const MidiCcMapping::Entry*, jx8p::kToneParamCount> ccTone_{};
     suite::StateUndoManager undo_;
     suite::AbCompareSlots abSlots_;
     suite::ExtendedSettings extSettings_;
     mutable suite::TripleBuffer<suite::RtSettings> rtSettings_;
+    suite::AnalogUnisonEnsemble unisonEnsemble_;
     suite::SafetyLimiter safetyLimiter_;
     suite::MidiOutFramer<16384> midiOutFramer_;
     suite::PatchBankManager patchManager_{ "OpenAM-JX8P" };

@@ -97,7 +97,7 @@ void KeyboardView::paint(juce::Graphics& g) {
     const auto b = getLocalBounds().toFloat();
     g.fillAll(juce::Colour(0xff0b0c0e));
 
-    // Authentic 1985 Roland JX-8P DARK BLACK dust felt under pewter overhang (NO crimson felt!).
+    // Authentic 1985 JX-8P DARK BLACK dust felt under pewter overhang (NO crimson felt!).
     constexpr float kFeltH = 8.0f;
     g.setColour(Palette::kBlackFelt);
     g.fillRect(b.getX(), b.getY(), b.getWidth(), kFeltH);

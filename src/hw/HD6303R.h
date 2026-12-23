@@ -8,7 +8,7 @@ namespace jx8p {
 
 /**
  * Cycle-accurate Hitachi HD6303R 8-bit CMOS microcontroller emulator.
- * Emulates the Roland JX-8P Assigner / Panel / MIDI CPU (CPU A, IC8)
+ * Emulates the JX-8P Assigner / Panel / MIDI CPU (CPU A, IC8)
  * running at 1.0 MHz E-clock (4.0 MHz crystal) with:
  *   - Complete HD6303/6801 instruction set (AIM/OIM/EIM/TIM, XGDX, MUL, ABX, SLP)
  *   - 128 bytes on-chip RAM ($0080-$00FF)
