@@ -48,7 +48,7 @@ Auto-discovered search paths:
 
 ## Performance & Controls
 
-- **JX-8P-Inspired Pitch & Mod Wheels (Default) + Classic Bender Toggle:** Twin vertical ribbed wheels beside `C2` (`PITCH` spring-return vermilion bar, `MOD` latching continuous `CC 1` emerald bar) — switchable in **SETTINGS -> Interface & ROM** to the classic circular sculpted pewter **`PITCH BENDER / LFO`** 2-axis torus lever.
+- **Dual Pitch & Mod Wheels (Default) + Classic Bender Toggle:** Twin vertical ribbed wheels beside `C2` (`PITCH` spring-return vermilion bar, `MOD` latching continuous `CC 1` emerald bar) — switchable in **SETTINGS -> Interface & ROM** to the classic circular sculpted pewter **`PITCH BENDER / LFO`** 2-axis torus lever.
 - **Interactive 59-Entry `EDIT MAP`:** Click any parameter code (`11`..`95`) on the right side of the membrane panel to jump directly to that parameter in `PARAMETER` edit mode and sweep it with the left-cheek `EDIT` slider.
 - **Unified Right-Click / Alt-Click Menu:** Every parametric control opens the clean 3-item menu (`Lock Param`, `CC Assignment`, `Value`).
 - **61-Key Velocity & Aftertouch Keybed (`C2-C7`):** Click height sets velocity (`44..127`); vertical drag modulates aftertouch; horizontal drag glides across keys with clean off-keybed release. Optional QWERTY capture (`Z-M`, `Q-I`) defaults OFF in DAW plugins so host shortcuts are never stolen.
