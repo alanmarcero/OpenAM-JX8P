@@ -506,7 +506,7 @@ void JX8PStandaloneEngine::stepAdsr(AdsrState& env, float aSec, float dSec, floa
     }
     const float coeff = float(1.0 - std::exp(-dtSec / std::max(0.003, double(rSec) * 0.35)));
     env.value -= env.value * coeff;
-    if (env.value < 0.0005f) {
+    if (env.value < 1.5e-5f) {
         env.value = 0.0f;
         env.stage = EnvStage::Idle;
     }
@@ -645,7 +645,7 @@ void JX8PStandaloneEngine::stepControlTick(double dtSec) {
 
         const float vcaEnvRaw = vcaUseEnv2 ? v.env2.value : v.gateSmooth;
         const float vcaOut = std::clamp(vcaEnvRaw * velocityScale(v.velocity, vcaDynStep), 0.0f, 1.0f);
-        if (!v.gate && vcaOut < 0.0008f && v.env2.stage == EnvStage::Idle) {
+        if (!v.gate && vcaOut < 1.5e-5f && v.env2.stage == EnvStage::Idle) {
             v.active = false;
             writeSh(uint8_t(0xE0 + i), 0u);
             continue;

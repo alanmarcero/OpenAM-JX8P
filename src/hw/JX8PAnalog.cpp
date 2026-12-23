@@ -57,6 +57,7 @@ void JX8PAnalog::updateCoefficients() noexcept {
     const double sr = std::clamp(sampleRate_, 8000.0, 384000.0);
     const double invSr = 1.0 / sr;
     shAlpha_ = float(1.0 - std::exp(-1.0 / (0.0008 * sr)));
+    vcaRelAlpha_ = float(1.0 - std::exp(-1.0 / (0.012 * sr)));
     chorusWetAlpha_ = float(1.0 - std::exp(-1.0 / (0.015 * sr)));
     // 4th-order Butterworth pre-AA and post-reconstruction LPF for MN3009 BBD (~10.16-12.80 kHz Nyquist)
     const double bbdFc = std::min(9000.0, sr * 0.44);
@@ -440,11 +441,20 @@ void JX8PAnalog::renderSample(float& outL, float& outR) {
         constexpr float kInv4095 = 1.0f / 4095.0f;
         const float mix2T = float(sh_[0xD0 + v]) * kInv4095;
         const float vcfT  = float(sh_[0xD8 + v]) * kInv4095;
-        const float vcaT  = float(sh_[0xE0 + v]) * kInv4095;
+        const float rawVca = float(sh_[0xE0 + v]) * kInv4095;
+        // Sub-2% IR3R05 OTA turn-off toe + S&H RC release smooths 8031 8-bit steps and gate-off drops.
+        constexpr float kVcaToe = 0.02f;
+        float vcaT = rawVca;
+        if (rawVca < kVcaToe) {
+            const float u = rawVca * (1.0f / kVcaToe);
+            vcaT = rawVca * u * (2.0f - u);
+        }
+        const float vcaAlpha = (vcaT >= vs.vcaSm) ? shAlpha : vcaRelAlpha_;
 
         vs.mix2Sm += (mix2T - vs.mix2Sm) * shAlpha;
         vs.vcfSm  += (vcfT  - vs.vcfSm)  * shAlpha;
-        vs.vcaSm  += (vcaT  - vs.vcaSm)  * shAlpha;
+        vs.vcaSm   = flushDenormal(vs.vcaSm + (vcaT - vs.vcaSm) * vcaAlpha);
+        if (vcaT == 0.0f && vs.vcaSm < 1.0e-7f) vs.vcaSm = 0.0f;
 
         const uint32_t div1 = getPitDivider(v, 0);
         const uint32_t div2 = getPitDivider(v, 1);

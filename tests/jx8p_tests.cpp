@@ -219,6 +219,62 @@ int main(int argc, char** argv) {
         check(worstTune < 1.0 && worstFine < 0.3, "Standalone TUNE and FINE match the firmware for all 128 values");
     }
 
+    // Smooth 10 ms RMS release tail on Dual-CPU 6303+8031 ROM in both GATE (0) and ENV-2 (96) VCA modes
+    {
+        jx8p::JX8PBoard relBoard;
+        relBoard.setSampleRate(48000.0);
+        relBoard.loadRoms(romA.data(), romA.size(), romB.data(), romB.size());
+        relBoard.runMilliseconds(250.0);
+        const uint8_t modes[2] = { 0, 96 };
+        std::vector<float> wl(480), wr(480);
+        int mi = 0;
+        while (mi < 2) {
+            auto tone = jx8p::JX8PSysex::makeInitTone();
+            tone[34] = 115;
+            tone[43] = 0;
+            tone[52] = 0;
+            tone[54] = 127;
+            tone[55] = 40;
+            tone[58] = modes[mi];
+            relBoard.pushTone59ToHardware(tone);
+            relBoard.runMilliseconds(30.0);
+            relBoard.sendMidiNoteOn(0, 60, 110);
+            int hold = 0;
+            while (hold < 18) {
+                relBoard.processAudio(wl.data(), wr.data(), 480, 1.0f);
+                ++hold;
+            }
+            relBoard.sendMidiNoteOff(0, 60);
+            double firstRms = 0.0, lastRms = 0.0, prevRms = -1.0, maxDropDb = 0.0;
+            int quietWins = 0;
+            bool cliff = false;
+            int w = 0;
+            while (w < 120) {
+                relBoard.processAudio(wl.data(), wr.data(), 480, 1.0f);
+                double sq = 0.0;
+                int s = 0;
+                while (s < 480) {
+                    sq += 0.5 * (double(wl[size_t(s)]) * wl[size_t(s)] + double(wr[size_t(s)]) * wr[size_t(s)]);
+                    ++s;
+                }
+                const double wrms = std::sqrt(sq / 480.0);
+                if (w == 0) firstRms = wrms;
+                lastRms = wrms;
+                if (wrms > 1.5e-6 && wrms < 5.0e-4) ++quietWins;
+                if (prevRms > 0.0126 && wrms < 1.5e-5) cliff = true;
+                if (prevRms > 0.0 && wrms > 1.5e-5)
+                    maxDropDb = std::max(maxDropDb, 20.0 * std::log10(prevRms / wrms));
+                prevRms = wrms;
+                ++w;
+            }
+            std::printf("  ROM release (mode=%u): first=%.4f last=%.7f maxDrop=%.2f dB quietWins=%d\n",
+                        modes[mi], firstRms, lastRms, maxDropDb, quietWins);
+            check(firstRms > 0.03 && !cliff && maxDropDb < 12.0 && quietWins >= 2 && lastRms < 1.0e-6,
+                  "JX-8P 6303+8031 ROM release fades smoothly through <-66 dB tail to silence");
+            ++mi;
+        }
+    }
+
     // 10. DSP regressions: 8253 PIT reload 0 -> 65536, IR3R05 high-cutoff ZDF stability (1-G factor)
     {
         jx8p::JX8PAnalog an;

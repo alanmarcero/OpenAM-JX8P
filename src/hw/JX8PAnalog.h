@@ -167,6 +167,7 @@ private:
 
     // Precomputed sample-rate filter coefficients (zero per-sample std::exp)
     float shAlpha_ = 0.025f;
+    float vcaRelAlpha_ = 0.0017f;
     float chorusWetAlpha_ = 0.0014f;
     float dcR_ = 0.9987f;
     float noiseSrScale_ = 1.0f;
