@@ -9,7 +9,7 @@ namespace jx8p_ui {
 // Lower-left performance bay beside C2 supporting BOTH:
 //  - Default: JX-8P-inspired twin vertical PITCH (spring-return vermilion bar)
 //    & MOD (latching continuous CC 1 emerald/cerulean bar) wheels.
-//  - Extended Settings toggle: Classic 1985 Roland circular pewter PITCH BENDER / LFO torus.
+//  - Extended Settings toggle: Classic 1985 circular pewter PITCH BENDER / LFO torus.
 class PerformanceWheelBay : public juce::Component {
 public:
     explicit PerformanceWheelBay(const JX8PLook& look);

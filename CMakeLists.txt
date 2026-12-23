@@ -1,4 +1,4 @@
-# OpenAM-JX8P: Hardware-Level 1985 Roland JX-8P & PG-800 Synthesizer Emulator (VST3 / AU / LV2 / CLAP / Standalone)
+# OpenAM-JX8P: Hardware-Level 1985 JX-8P & PG-800 Synthesizer Emulator (VST3 / AU / LV2 / CLAP / Standalone)
 cmake_minimum_required(VERSION 3.22)
 
 if(APPLE)
@@ -25,7 +25,7 @@ list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 include(OpenAMSuite)
 include(CTest)
 
-option(JX8P_TRADEMARK_FREE "Swap Roland branding on the faceplate to OpenAM-JX8P" OFF)
+option(JX8P_TRADEMARK_FREE "Use debranded OpenAM faceplate wordmarks" ON)
 
 # Pure C++17 dual-CPU, SysEx codec, standalone engine, and analog hardware core (zero JUCE dependency)
 set(JX8P_HW_SOURCES
@@ -101,7 +101,7 @@ if(OPENJX8P_BUILD_PLUGIN)
     )
     set_target_properties(Jx8pFontData PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
-    # Embedded Roland JX-8P SysEx preset banks (664 tones: 632 open-web + 32 Alan M Bank A; strictly ZERO EPROM binaries)
+    # Embedded JX-8P SysEx preset banks (664 tones: 632 open-web + 32 Alan M Bank A; strictly ZERO EPROM binaries)
     juce_add_binary_data(Jx8pPresetData
         HEADER_NAME "Jx8pPresetData.h"
         NAMESPACE Jx8pPresetData
@@ -206,6 +206,9 @@ if(OPENJX8P_BUILD_PLUGIN)
             juce::juce_gui_extra
             $<$<PLATFORM_ID:Linux>:atomic>
             juce::juce_recommended_config_flags)
+        if(MSVC)
+            target_link_options(OpenJX8PShot PRIVATE /STACK:16777216)
+        endif()
         add_test(NAME jx8p_ui_suite_checks COMMAND OpenJX8PShot --demo --norom --test-ui)
     endif()
 endif()

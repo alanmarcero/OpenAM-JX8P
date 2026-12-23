@@ -724,7 +724,7 @@ std::string JX8PStandaloneEngine::getVfdText() const {
         }
     }
 
-    // Authentic 1985 Roland JX-8P VFD bank prefix format ("  P17 SOUNDTRACK", "..P01 PIANO 4   ")
+    // Authentic 1985 JX-8P VFD bank prefix format ("  P17 SOUNDTRACK", "..P01 PIANO 4   ")
     const int num1to32 = int(activeToneNum_ & 0x1Fu) + 1;
     char prefix[7]{};
     if (activeBank_ == 0) std::snprintf(prefix, sizeof(prefix), "  C%02d ", num1to32);

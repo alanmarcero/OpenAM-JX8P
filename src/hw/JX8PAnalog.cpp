@@ -652,7 +652,7 @@ void JX8PAnalog::renderSample(float& outL, float& outR) {
 
     const float dryMono = voiceSum * (masterSm_ * 0.72f);
 
-    // Roland MN3009 (256-stage BBD) + MN3101 (clock driver) Stereo Analog Chorus
+    // MN3009 (256-stage BBD) + MN3101 (clock driver) Stereo Analog Chorus
     const ChorusMode cm = getChorusMode();
     const float targetWet = (cm == ChorusMode::Off) ? 0.0f : (cm == ChorusMode::Chorus1 ? 0.52f : 0.60f);
     chorusWetSm_ += (targetWet - chorusWetSm_) * chorusWetAlpha_;

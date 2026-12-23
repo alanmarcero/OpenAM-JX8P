@@ -1,6 +1,6 @@
 # OpenJX8P Hardware Architecture Reference
 
-All addresses, port pins, lookup tables, and protocols below were verified directly against the **Roland JX-8P v2.1** firmware ROM pair (`jx8p21a.rom`, 16 KB + `jx8-21b.rom`, 8 KB) via disassembly and live dual-CPU execution.
+All addresses, port pins, lookup tables, and protocols below were verified directly against the **JX-8P v2.1** firmware ROM pair (`jx8p21a.rom`, 16 KB + `jx8-21b.rom`, 8 KB) via disassembly and live dual-CPU execution.
 
 ## Dual-CPU Architecture
 
@@ -18,7 +18,7 @@ All addresses, port pins, lookup tables, and protocols below were verified direc
   |  - $A000-$A7FF: 2 KB Battery-Backed Patch SRAM                |
   |  - P1.0-P1.3:   NEC uPD7001 4-ch 8-bit Serial ADC             |
   |  - P1.4-P1.5:   NEC FIP16A5 16-char VFD Serial Interface      |
-  |  - P1.7/P2.0-1: Roland PG-800 Bit-Banged Serial Programmer    |
+  |  - P1.7/P2.0-1: PG-800 Bit-Banged Serial Programmer           |
   +-------------------------------+-------------------------------+
                                   |
                   CPU A SCI TXD -> CPU B UART RXD
@@ -41,7 +41,7 @@ All addresses, port pins, lookup tables, and protocols below were verified direc
   +---------------------------------------------------------------+
   |  6-Voice Analog Board                                         |
   |  6x (2x DCO + Sync/XMOD + Mixer + IR3R05 VCF/VCA) + 4-step HPF|
-  |  -> Roland MN3009/MN3101 Stereo BBD Chorus (Off / I / II)     |
+  |  -> MN3009/MN3101 Stereo BBD Chorus (Off / I / II)            |
   +---------------------------------------------------------------+
 ```
 
@@ -68,7 +68,7 @@ All addresses, port pins, lookup tables, and protocols below were verified direc
   - `0xB0–0xBF <attr>`: Blink attribute (`0x30` = blink; `0xBC 0x3B` blinks 2-digit patch number when edited)
   - `0xF2 / 0xF3`: Cursor blink ON / OFF; `0xF4 / 0xF5`: Cursor step Left / Right
   - `0xF6 <val> 0xF7`: Display 7-bit parameter as `00–99` via `(val * 100) >> 7`
-- **Roland PG-800 Programmer (`P1.7` CLK, `P2.0` DATA, `P2.1` /REQ):**
+- **PG-800 Programmer (`P1.7` CLK, `P2.0` DATA, `P2.1` /REQ):**
   - `0x80..0xAF` + `0x00..0x7F`: Parameter ID (0..47) and 7-bit value; `0xE0`: Manual Mode; `0xE1`: Exit
 
 ## Inter-CPU Serial Protocol (31,250 bps)

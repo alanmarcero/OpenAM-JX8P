@@ -190,7 +190,7 @@ void PerformanceWheelBay::paintWheel(juce::Graphics& g, juce::Rectangle<float> r
 }
 
 void PerformanceWheelBay::paintClassicBender(juce::Graphics& g, juce::Rectangle<float> r) const {
-    // Classic 1985 Roland JX-8P sculpted circular pewter PITCH BENDER / LFO torus dish (sm_015).
+    // Classic 1985 JX-8P sculpted circular pewter PITCH BENDER / LFO torus dish (sm_015).
     g.setColour(Palette::kSilverInk.withAlpha(0.90f));
     g.setFont(look_.condensedBold(10.5f).withExtraKerningFactor(0.08f));
     g.drawText("LFO", r.getCentreX() - 26.0f, r.getY() - 18.0f, 40.0f, 13.0f, juce::Justification::centredRight, false);

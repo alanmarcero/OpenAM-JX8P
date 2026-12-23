@@ -12,7 +12,7 @@
 
 namespace jx8p_ui {
 
-// Collapsible authentic May 1985 Roland PG-800 Programmer Deck (all 46 hardware controls
+// Collapsible authentic May 1985 PG-800 Programmer Deck (all 46 hardware controls
 // across 9 white-bordered pewter modules) + right-side Live Silicon Telemetry Bay.
 class Pg800Panel : public juce::Component {
 public:

@@ -11,7 +11,7 @@
 namespace jx8p {
 
 // Pure C++17 standalone voice engine driving real JX8PAnalog 6-voice silicon directly
-// from any 59-byte Roland JX-8P tone when proprietary firmware EPROMs are not loaded.
+// from any 59-byte JX-8P tone when proprietary firmware EPROMs are not loaded.
 class JX8PStandaloneEngine {
 public:
     JX8PStandaloneEngine();

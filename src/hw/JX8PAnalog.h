@@ -7,13 +7,13 @@
 namespace jx8p {
 
 /**
- * Hardware-level emulation of the Roland JX-8P 6-voice analog synthesizer board:
+ * Hardware-level emulation of the JX-8P 6-voice analog synthesizer board:
  *   - 4x Intel 8253 PITs (12 DCO counters, 2.0 MHz master clock + 8155 PLL DCO2 fine-tune)
  *   - uPD8155H Port A/B/C digital control latches & fine-tune timer
  *   - 12-bit DAC + 5x CD4051 Sample-and-Hold analog multiplexers (36 hold capacitors)
  *   - 6x Dual-DCO analog waveshapers (Saw, Square, Narrow Pulse, Noise, Sync 1/2, XMOD)
- *   - 6x Roland IR3R05 24 dB/oct ZDF OTA Low-Pass Filter + VCA, then a 4-step RC High-Pass Filter on the voice sum
- *   - Roland MN3009 + MN3101 Stereo BBD Analog Chorus (Off / I / II)
+ *   - 6x IR3R05 24 dB/oct ZDF OTA Low-Pass Filter + VCA, then a 4-step RC High-Pass Filter on the voice sum
+ *   - MN3009 + MN3101 Stereo BBD Analog Chorus (Off / I / II)
  */
 class JX8PAnalog {
 public:
@@ -145,7 +145,7 @@ private:
     // 6 analog voices
     VoiceState voices_[6]{};
 
-    // Roland MN3009 + MN3101 Stereo BBD Chorus state (4096 samples covers up to 384 kHz)
+    // MN3009 + MN3101 Stereo BBD Chorus state (4096 samples covers up to 384 kHz)
     static constexpr int kChorusBufSize = 4096;
     struct BbdLpf4 {
         float s1 = 0.0f, s2 = 0.0f;

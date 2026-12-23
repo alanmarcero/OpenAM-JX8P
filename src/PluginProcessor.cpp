@@ -130,7 +130,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout OpenJX8PProcessor::createPar
         })));
     layout.add(std::move(perf));
 
-    // All 44 active Roland JX-8P / PG-800 Tone parameters with authentic Manual formatting.
+    // All 44 active JX-8P / PG-800 Tone parameters with authentic Manual formatting.
     auto pgGroup = std::make_unique<juce::AudioProcessorParameterGroup>("pg800", "PG-800 Programmer", "|");
     for (const auto& sp : jx8p::toneParamSpecs()) {
         pgGroup->addChild(std::make_unique<juce::AudioParameterInt>(
@@ -140,6 +140,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout OpenJX8PProcessor::createPar
             })));
     }
     layout.add(std::move(pgGroup));
+    layout.add(suite::createAnalogUnisonParamGroup());
     return layout;
 }
 
@@ -216,6 +217,13 @@ OpenJX8PProcessor::OpenJX8PProcessor()
     ccBendLfo_ = midiCc_.findEntry("bend_lfo_depth");
     ccUniDetune_ = midiCc_.findEntry("unison_detune");
     ccMasterTune_ = midiCc_.findEntry("master_tune");
+    ccUnisonOn_ = midiCc_.findEntry(suite::kParamUnisonOn);
+    ccUnisonModel_ = midiCc_.findEntry(suite::kParamUnisonModel);
+    ccUnisonVoices_ = midiCc_.findEntry(suite::kParamUnisonVoices);
+    ccUnisonDetune_ = midiCc_.findEntry(suite::kParamUnisonDetune);
+    ccUnisonSpread_ = midiCc_.findEntry(suite::kParamUnisonSpread);
+    ccUnisonBody_ = midiCc_.findEntry(suite::kParamUnisonBody);
+    ccUnisonVintage_ = midiCc_.findEntry(suite::kParamUnisonVintage);
     for (size_t i = 0; i < specs.size(); ++i) {
         lastToneVal_[i] = specs[i].defaultVal7;
         ccTone_[i] = midiCc_.findEntry(specs[i].apvtsId);
@@ -296,6 +304,7 @@ void OpenJX8PProcessor::prepareToPlay(double sampleRate, int) {
         sampleRate_ = std::max(8000.0, sampleRate);
         board_.setSampleRate(sampleRate_);
         standalone_.setSampleRate(sampleRate_);
+        unisonEnsemble_.prepare(sampleRate_);
         safetyLimiter_.prepare(sampleRate_);
         const auto mode = suite::SafetyLimiter::effectiveMode(extSettings_.rt.limiterMode, extSettings_.rt.zeroLatencyMode);
         safetyLimiter_.setMode(mode);
@@ -309,12 +318,18 @@ void OpenJX8PProcessor::prepareToPlay(double sampleRate, int) {
     setLatencySamples(latency);
 }
 
+void OpenJX8PProcessor::releaseResources() {
+    std::lock_guard<std::mutex> lock(boardMutex_);
+    unisonEnsemble_.reset();
+}
+
 void OpenJX8PProcessor::reset() {
     std::lock_guard<std::mutex> lock(boardMutex_);
     pendingEditTapHead_ = 0;
     pendingEditTapCount_ = 0;
     pendingEditTapWaitMs_ = 0.0;
     sendPanicLocked();
+    unisonEnsemble_.reset();
     safetyLimiter_.reset();
     midiOutFramer_.reset();
 }
@@ -1107,6 +1122,18 @@ void OpenJX8PProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
     if (cursor < numSamples) renderSlice(cursor, numSamples - cursor);
     tickPendingEditTapsLocked(double(numSamples) * 1000.0 / std::max(1.0, sampleRate_));
 
+    {
+        suite::AnalogUnisonEnsemble::Params up;
+        up.enabled = MidiCcMapping::valueForEntry(ccUnisonOn_) >= 0.5f;
+        up.model = std::clamp(juce::roundToInt(MidiCcMapping::valueForEntry(ccUnisonModel_)), 0, 2);
+        up.voices = std::clamp(juce::roundToInt(MidiCcMapping::valueForEntry(ccUnisonVoices_)), 2, 12);
+        up.detuneCents = std::clamp(MidiCcMapping::valueForEntry(ccUnisonDetune_), 0.0f, 50.0f);
+        up.spread = std::clamp(MidiCcMapping::valueForEntry(ccUnisonSpread_) * 0.01f, 0.0f, 1.0f);
+        up.body = std::clamp(MidiCcMapping::valueForEntry(ccUnisonBody_) * 0.01f, 0.0f, 1.0f);
+        up.vintage = std::clamp(MidiCcMapping::valueForEntry(ccUnisonVintage_) * 0.01f, 0.0f, 1.0f);
+        unisonEnsemble_.process(outL, outR, numSamples, up);
+    }
+
     // Apply unified master_volume strictly ONCE before SafetyLimiter.
     // It glides for 10 ms, so a change does not step at the block edge.
     const float gainK = masterGainSm_ < 0.0f ? 1.0f : 1.0f - std::exp(-1.0f / (0.01f * float(sampleRate_)));
@@ -1278,10 +1305,12 @@ void OpenJX8PProcessor::setStateInformation(const void* data, int sizeInBytes) {
             juce::ValueTree cleanParams = root.createCopy();
             cleanParams.removeProperty("hwStateB64", nullptr);
             apvts.replaceState(cleanParams);
+            suite::resetMissingUnisonParams(apvts, xml.get());
         }
         if (!isLegacyV1) {
             if (auto paramsTree = root.getChildWithName(apvts.state.getType()); paramsTree.isValid())
                 apvts.replaceState(paramsTree.createCopy());
+            suite::resetMissingUnisonParams(apvts, xml->getChildByName(apvts.state.getType()));
         }
 
         const juce::String savedRom = root.getProperty("romPath").toString();
@@ -1644,7 +1673,7 @@ suite::HardwareRomInfo OpenJX8PProcessor::buildHardwareRomInfo() const {
     info.sha256 = juce::String(loadedRomSha256_);
     info.crc32Hex = board_.hasRoms() ? juce::String::formatted("0x%08X", loadedRomCrc32_) : "Standalone";
     info.firmwareRevision = board_.hasRoms()
-        ? "Roland JX-8P v2.1 Dual-CPU (HD6303R + 8031)"
+        ? "JX-8P v2.1 Dual-CPU (HD6303R + 8031)"
         : "Standalone Silicon Mode (6x DCO + IR3R05 + MN3009/MN3101)";
     info.dspTelemetry = juce::String::formatted(
         "6x IR3R05 VCF + MN3009/MN3101 BBD Chorus | Load %.1f%%", lastCpuPct_);
@@ -1971,7 +2000,7 @@ void OpenJX8PProcessor::triggerVersionBanner() {
     }
     board_.reset(false, 0x01);
     board_.runMilliseconds(180.0);
-    setToastLocked("Roland JX-8P v2.1 Firmware Power-On Self-Test", 3.0);
+    setToastLocked("JX-8P v2.1 Firmware Power-On Self-Test", 3.0);
     refreshSnapshotLocked();
 }
 

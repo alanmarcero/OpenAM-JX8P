@@ -8,7 +8,7 @@ namespace jx8p {
 
 /**
  * Cycle-accurate Intel 8031 (MCS-51) 8-bit microcontroller emulator.
- * Emulates the Roland JX-8P Synthesizer / Voice CPU (CPU B, 12.0 MHz XTAL ->
+ * Emulates the JX-8P Synthesizer / Voice CPU (CPU B, 12.0 MHz XTAL ->
  * 1.0 MHz machine cycles) executing the real 8 KB jx8-21b.rom unmodified:
  *   - Complete 255-opcode MCS-51 instruction set
  *   - 128-byte internal RAM + bit-addressable space (0x20-0x2F) + SFRs

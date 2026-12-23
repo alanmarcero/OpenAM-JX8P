@@ -7,7 +7,7 @@
 
 namespace jx8p_ui {
 
-// Authentic 61-key (C2..C7, MIDI 36..96) Roland JX-8P velocity + aftertouch keybed
+// Authentic 61-key (C2..C7, MIDI 36..96) JX-8P velocity + aftertouch keybed
 // over dark black dust felt with optical staggered black keys (SHIFT[12]).
 class KeyboardView : public juce::Component {
 public:

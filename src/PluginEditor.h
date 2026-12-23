@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #pragma once
 #include "PluginProcessor.h"
+#include "suite/AnalogUnisonStrip.h"
 #include "suite/ExtendedSettingsDialog.h"
 #include "suite/PatchBrowserComponent.h"
 #include "ui/BenderPaddle.h"
@@ -68,6 +69,7 @@ public:
     jx8p_ui::PerformanceWheelBay& wheelBay() noexcept { return wheelBay_; }
     jx8p_ui::KeyboardView& keyboardView() noexcept { return keyboard_; }
     jx8p_ui::Pg800Panel& pg800Panel() noexcept { return pg800_; }
+    suite::AnalogUnisonStrip& unisonStrip() noexcept { return unisonStrip_; }
     const std::vector<jx8p_ui::JX8PControl*>& leftCheekControls() const noexcept { return cheekControls_; }
     juce::Component& stageComponent() noexcept { return stage_; }
     juce::Component& pg800ToggleButton() noexcept { return pg800ToggleBtn_; }
@@ -203,11 +205,12 @@ private:
     juce::Rectangle<int> topMeterRect_;
     juce::Rectangle<int> statusPillRect_;
 
-    // 1985 Roland JX-8P faceplate widgets
+    // 1985 JX-8P faceplate widgets
     jx8p_ui::VfdDisplay vfd_;
     jx8p_ui::PerformanceWheelBay wheelBay_{ look_ };
     jx8p_ui::KeyboardView keyboard_{ look_ };
     jx8p_ui::Pg800Panel pg800_{ proc_, look_ };
+    suite::AnalogUnisonStrip unisonStrip_;
 
     juce::OwnedArray<jx8p_ui::JX8PControl> ownedCheekControls_;
     jx8p_ui::JX8PControl* volSlider_ = nullptr;

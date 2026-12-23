@@ -14,7 +14,7 @@ out/
 *.component
 *.app
 
-# Never commit copyrighted Roland ROM binaries or unvetted SysEx dumps!
+# Never commit copyrighted ROM binaries or unvetted SysEx dumps!
 # Curated, verified open-web .syx banks under presets/ are explicitly allowed.
 *.bin
 *.rom

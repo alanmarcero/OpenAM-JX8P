@@ -183,48 +183,14 @@ void JX8PLook::drawHorizontalSeam(juce::Graphics& g, float x0, float x1, float y
     g.fillRect(x0, y + 1.5f, x1 - x0, 1.0f);
 }
 
-void JX8PLook::drawRolandJx8pEmblem(juce::Graphics& g, juce::Rectangle<float> area, const JX8PLook& look) {
-#ifdef JX8P_TRADEMARK_FREE
+void JX8PLook::drawJx8pEmblem(juce::Graphics& g, juce::Rectangle<float> area, const JX8PLook& look) {
     g.setColour(Palette::kSilverInk);
-    g.setFont(look.displayBold(34.0f));
-    g.drawText("OpenAM", area.getX(), area.getY() + 10.0f, area.getWidth(), 34.0f,
+    g.setFont(look.displayBold(30.0f).withHorizontalScale(1.16f).withExtraKerningFactor(0.05f));
+    g.drawText("OPENAM", area.getX(), area.getY() + 8.0f, area.getWidth(), 32.0f,
                juce::Justification::centredLeft, false);
-    g.setFont(look.displayBold(50.0f).withHorizontalScale(1.18f));
-    g.drawText("JX-8P", area.getX(), area.getY() + 42.0f, area.getWidth(), 52.0f,
-               juce::Justification::centredLeft, false);
-#else
-    // Authentic 1985 8-stripe Roland "R" emblem with clean rounded bowl & angled leg (sm_015.jpg).
-    const float rx = area.getX() + 2.0f;
-    const float ry = area.getY() + 6.0f;
-    const float rw = 28.0f;
-    const float rh = 28.0f;
-    g.setColour(Palette::kSilverInk);
-    static constexpr float kBowlW[8] = { 0.80f, 0.90f, 0.94f, 0.90f, 0.78f, 0.0f, 0.0f, 0.0f };
-    for (int i = 0; i < 8; ++i) {
-        const float sy = ry + float(i) * (rh / 8.0f);
-        const float sh = 2.05f;
-        if (i == 0 || i == 1 || i == 4) {
-            g.fillRect(rx, sy, rw * kBowlW[i], sh);
-            continue;
-        }
-        if (i == 2 || i == 3) {
-            g.fillRect(rx, sy, 8.2f, sh);
-            g.fillRect(rx + rw * 0.62f, sy, rw * (kBowlW[i] - 0.62f), sh);
-            continue;
-        }
-        g.fillRect(rx, sy, 8.2f, sh);
-        const float legX = rx + 11.2f + float(i - 5) * 3.1f;
-        g.fillRect(legX, sy, 8.4f, sh);
-    }
-
-    g.setColour(Palette::kSilverInk);
-    g.setFont(look.displayBold(33.0f).withExtraKerningFactor(-0.02f));
-    g.drawText("Roland", rx + rw + 7.0f, ry - 5.0f, 180.0f, 38.0f, juce::Justification::centredLeft, false);
-
-    // Bold ultra-wide geometric JX-8P wordmark matching sm_015.jpg.
     g.setFont(look.displayBold(49.0f).withHorizontalScale(1.24f).withExtraKerningFactor(0.03f));
-    g.drawText("JX-8P", rx - 1.0f, ry + 33.0f, area.getWidth(), 50.0f, juce::Justification::centredLeft, false);
-#endif
+    g.drawText("JX-8P", area.getX() - 1.0f, area.getY() + 39.0f, area.getWidth(), 50.0f,
+               juce::Justification::centredLeft, false);
 
     // Crisp vermilion-red POLYPHONIC SYNTHESIZER subtitle directly beneath JX-8P.
     g.setColour(Palette::kVermilion);
@@ -234,7 +200,7 @@ void JX8PLook::drawRolandJx8pEmblem(juce::Graphics& g, juce::Rectangle<float> ar
 }
 
 void JX8PLook::drawPg800Emblem(juce::Graphics& g, juce::Rectangle<float> area, const JX8PLook& look) {
-    // Authentic May 1985 Roland PG-800 top-right badge with red underline (Roland_PG800.jpg).
+    // Authentic May 1985 PG-800 top-right badge with red underline.
     const float x = area.getX();
     const float y = area.getY();
 
@@ -246,18 +212,12 @@ void JX8PLook::drawPg800Emblem(juce::Graphics& g, juce::Rectangle<float> area, c
     g.setFont(look.condensedBold(11.0f).withExtraKerningFactor(0.10f));
     g.drawText("SYNTH", x + 22.0f, y + 4.0f, 64.0f, 13.0f, juce::Justification::centredLeft, false);
 
-#ifdef JX8P_TRADEMARK_FREE
     g.setColour(Palette::kSilverInk);
-    g.setFont(look.displayBold(17.0f));
-    g.drawText("OpenAM", x + 8.0f, y + 22.0f, 110.0f, 20.0f, juce::Justification::centredLeft, false);
-#else
-    g.setColour(Palette::kSilverInk);
-    g.setFont(look.displayBold(18.0f));
-    g.drawText("Roland", x + 8.0f, y + 22.0f, 100.0f, 20.0f, juce::Justification::centredLeft, false);
-#endif
+    g.setFont(look.displayBold(16.0f).withExtraKerningFactor(0.04f));
+    g.drawText("OPENAM", x + 8.0f, y + 22.0f, 110.0f, 20.0f, juce::Justification::centredLeft, false);
 
     g.setFont(look.displayBold(31.0f).withHorizontalScale(1.16f));
-    g.drawText("PG-800", x + 74.0f, y + 15.0f, 190.0f, 34.0f, juce::Justification::centredLeft, false);
+    g.drawText("PG-800", x + 82.0f, y + 15.0f, 182.0f, 34.0f, juce::Justification::centredLeft, false);
 
     g.setColour(Palette::kVermilion);
     g.fillRect(x + 8.0f, y + 51.0f, std::min(256.0f, area.getWidth() - 16.0f), 2.5f);
@@ -326,7 +286,7 @@ void JX8PLook::drawSliderTroughAndCap(juce::Graphics& g, juce::Rectangle<float> 
         }
     }
 
-    // Recessed silver-rimmed dark slot (matches sm_015 / Roland_PG800.jpg).
+    // Recessed silver-rimmed dark slot (matches sm_015 / PG-800 reference).
     const float slotW = compact ? 5.0f : 6.0f;
     const juce::Rectangle<float> slot(cx - slotW * 0.5f, trackTop - 2.0f, slotW, trackH + 4.0f);
     g.setColour(Palette::kTroughRim.withAlpha(0.68f));
@@ -347,7 +307,7 @@ void JX8PLook::drawSliderTroughAndCap(juce::Graphics& g, juce::Rectangle<float> 
     g.setColour(juce::Colour(0x3a000000));
     g.fillRoundedRectangle(cap.translated(4.2f, 5.8f), 2.8f);
 
-    // Matte-black sculpted Roland fader thumb cap with concave center finger dish.
+    // Matte-black sculpted fader thumb cap with concave center finger dish.
     juce::ColourGradient capGrad(Palette::kCapTop, cap.getX(), cap.getY(),
                                  Palette::kCapDark, cap.getRight(), cap.getBottom(), false);
     g.setGradientFill(capGrad);
@@ -361,7 +321,7 @@ void JX8PLook::drawSliderTroughAndCap(juce::Graphics& g, juce::Rectangle<float> 
     g.setColour(highlighted ? Palette::kVfdEmerald.withAlpha(0.75f) : juce::Colour(0xff0b0c0e));
     g.drawRoundedRectangle(cap, 2.0f, highlighted ? 1.2f : 0.9f);
 
-    // Authentic 1985 Roland vermilion-orange pip offset right-of-center (~75% X)!
+    // Authentic 1985 vermilion-orange pip offset right-of-center (~75% X)!
     const float pipW = compact ? 3.2f : 3.8f;
     const float pipH = compact ? 2.4f : 2.8f;
     const float pipX = cap.getX() + cap.getWidth() * 0.72f - pipW * 0.5f;
@@ -471,7 +431,7 @@ void JX8PLook::drawFlutedRotaryKnob(juce::Graphics& g, juce::Rectangle<float> ar
     g.setColour(highlighted ? Palette::kVfdEmerald.withAlpha(0.85f) : juce::Colour(0x42ffffff));
     g.drawEllipse(cx - capR, cy - capR, capR * 2.0f, capR * 2.0f, highlighted ? 1.3f : 0.9f);
 
-    // Crisp white Roland pointer line
+    // Crisp white pointer line
     const float ang = kStartAng + v * (kEndAng - kStartAng) - juce::MathConstants<float>::halfPi;
     g.setColour(Palette::kSilverInk);
     g.drawLine(cx + std::cos(ang) * (capR * 0.14f), cy + std::sin(ang) * (capR * 0.14f),
@@ -483,7 +443,7 @@ void JX8PLook::drawMembranePad(juce::Graphics& g, juce::Rectangle<float> r,
                                const juce::String& line1, const juce::String& line2,
                                const juce::String& cornerGlyph, const JX8PLook& look,
                                bool pressed, bool activeRing, bool hovered) {
-    // Tactile dome embossing on the flat 1985 Roland polycarbonate membrane overlay.
+    // Tactile dome embossing on the flat 1985 polycarbonate membrane overlay.
     const auto pad = pressed ? r.reduced(0.6f) : r;
     const juce::Colour topShade = pressed ? fill.darker(0.14f) : fill.brighter(0.09f);
     const juce::Colour botShade = pressed ? fill.darker(0.22f) : fill.darker(0.10f);
@@ -510,7 +470,7 @@ void JX8PLook::drawMembranePad(juce::Graphics& g, juce::Rectangle<float> r,
         g.drawRoundedRectangle(pad.reduced(0.6f), 1.8f, activeRing ? 1.4f : 1.0f);
     }
 
-    // Crisp vector symbols for special Roland membrane pads (COPY ▼/▲, PATCH CHAIN ◀/▶, ENTER ␣)
+    // Crisp vector symbols for special membrane pads (COPY ▼/▲, PATCH CHAIN ◀/▶, ENTER ␣)
     g.setColour(textCol);
     if (line1 == "<" || line1 == ">") {
         const float cx = pad.getCentreX();
@@ -558,7 +518,7 @@ void JX8PLook::drawMembranePad(juce::Graphics& g, juce::Rectangle<float> r,
         }
     }
 
-    // Small Roland lower-right corner alpha/edit glyph (1..9, 0, A..V, W..Z, *, -, ',', or vector space-bracket)
+    // Small lower-right corner alpha/edit glyph (1..9, 0, A..V, W..Z, *, -, ',', or vector space-bracket)
     if (cornerGlyph == "SPACE") {
         const float sx = pad.getRight() - 10.5f;
         const float sy = pad.getBottom() - 6.0f;
