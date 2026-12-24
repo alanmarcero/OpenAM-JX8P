@@ -550,8 +550,12 @@ void JX8PBoard::setAftertouch(float norm01) {
 
 void JX8PBoard::sendPg800Param(uint8_t paramIndex, uint8_t value7bit) {
     if (paramIndex >= 48) return;
+    const uint8_t cmd = uint8_t(0x80 | (paramIndex & 0x3F));
+    // Update a queued write for this parameter, so automation cannot fill the queue and drop the last value.
+    for (size_t i = 0; i + 1 < pg800Queue_.size(); ++i)
+        if (pg800Queue_[i] == cmd) { pg800Queue_[i + 1] = uint8_t(value7bit & 0x7F); return; }
     if (pg800Queue_.size() >= 1020) return;
-    pg800Queue_.push_back(uint8_t(0x80 | (paramIndex & 0x3F)));
+    pg800Queue_.push_back(cmd);
     pg800Queue_.push_back(uint8_t(value7bit & 0x7F));
 }
 

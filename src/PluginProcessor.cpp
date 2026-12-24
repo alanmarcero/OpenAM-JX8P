@@ -764,8 +764,10 @@ void OpenJX8PProcessor::syncApvtsToEngineLocked() {
         board_.setPortamentoOn(po);
         standalone_.setPortamentoOn(po);
     }
+    // Send SysEx only when the MIDI input queue is empty, so automation cannot overflow it and drop the last value.
+    const bool midiInIdle = !board_.hasRoms() || board_.cpuA().pendingRxCount() == 0;
     const int ka = std::clamp(int(std::lround(MidiCcMapping::valueForEntry(ccKeyAssign_))), 0, 5);
-    if (ka != lastKeyAssignApvts_) {
+    if (ka != lastKeyAssignApvts_ && midiInIdle) {
         lastKeyAssignApvts_ = ka;
         standalone_.setKeyAssignMode(ka);
         if (board_.hasRoms()) {
@@ -775,7 +777,7 @@ void OpenJX8PProcessor::syncApvtsToEngineLocked() {
         }
     }
     const int am = std::clamp(int(std::lround(MidiCcMapping::valueForEntry(ccAtMode_))), 0, 3);
-    if (am != lastAtModeApvts_) {
+    if (am != lastAtModeApvts_ && midiInIdle) {
         lastAtModeApvts_ = am;
         standalone_.setAftertouchMode(am);
         if (board_.hasRoms()) {
@@ -786,7 +788,7 @@ void OpenJX8PProcessor::syncApvtsToEngineLocked() {
         }
     }
     const int bl = std::clamp(int(std::lround(MidiCcMapping::valueForEntry(ccBendLfo_))), 0, 127);
-    if (bl != lastBendLfoApvts_) {
+    if (bl != lastBendLfoApvts_ && midiInIdle) {
         lastBendLfoApvts_ = bl;
         standalone_.setBendLfoDepth(uint8_t(bl));
         if (board_.hasRoms()) {
@@ -796,7 +798,7 @@ void OpenJX8PProcessor::syncApvtsToEngineLocked() {
         }
     }
     const int ud = std::clamp(int(std::lround(MidiCcMapping::valueForEntry(ccUniDetune_))), 0, 127);
-    if (ud != lastUniDetuneApvts_) {
+    if (ud != lastUniDetuneApvts_ && midiInIdle) {
         lastUniDetuneApvts_ = ud;
         standalone_.setUnisonDetune(uint8_t(ud));
         if (board_.hasRoms()) {

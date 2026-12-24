@@ -863,6 +863,44 @@ int runComprehensiveTests() {
                                         : "ROM: a full UI command queue does not drop a key-up");
     }
 
+    // ROM mode: after host automation floods a parameter, the firmware keeps the value it ends on
+    if (const char* romDir = std::getenv("OPENJX8P_TEST_ROM_DIR")) {
+        OpenJX8PProcessor proc;
+        proc.setTestStorageRoot(tmpRoot);
+        proc.setPlayConfigDetails(0, 2, 48000.0, 16);
+        proc.prepareToPlay(48000.0, 16);
+        check(proc.loadRomFromFile(juce::File(romDir)), "Automation checks load the ROMs");
+        proc.setCurrentProgram(0);
+        auto* cutoff = proc.apvts.getParameter("pg_23");
+        auto* keyAssign = proc.apvts.getParameter("key_assign_mode");
+        juce::AudioBuffer<float> buf(2, 16);
+        auto pump = [&](int blocks) {
+            for (int b = 0; b < blocks; ++b) {
+                buf.clear();
+                juce::MidiBuffer midi;
+                proc.processBlock(buf, midi);
+            }
+        };
+        pump(3000);
+        juce::Random rng(1);
+        auto flood = [&](juce::RangedAudioParameter* param, float end) {
+            for (int b = 0; b < 1500; ++b) {
+                param->setValueNotifyingHost(rng.nextFloat());
+                pump(1);
+            }
+            param->setValueNotifyingHost(end);
+            pump(9000);
+        };
+        flood(keyAssign, 0.0f);
+        flood(cutoff, cutoff->convertTo0to1(45.0f));
+        const auto snap = proc.getUiSnapshot();
+        const int fwKeyAssign = jx8p::keyAssignHwCodeToIndex(snap.keyAssignMode);
+        std::printf("    (ROM: after 1500 automation steps: VCF Cutoff %d (want 45), Key Assign %d (want 0))\n",
+                    int(snap.params[23]), fwKeyAssign);
+        check(snap.params[23] == 45 && fwKeyAssign == 0,
+              "ROM: the firmware keeps the last VCF Cutoff and Key Assign values after an automation flood");
+    }
+
     tmpRoot.deleteRecursively();
     std::printf("=== OpenAM-JX8P Verification: %s (%d failures) ===\n",
                 gFails == 0 ? "PASS" : "FAIL", gFails);

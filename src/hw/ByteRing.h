@@ -26,6 +26,8 @@ public:
         return count_ > 0 ? buf_[tail_] : uint8_t(0);
     }
 
+    uint8_t& operator[](size_t i) noexcept { return buf_[(tail_ + i) & kMask]; }
+
     void push_back(uint8_t b) noexcept {
         if (count_ >= Capacity) return;
         buf_[head_] = b;
