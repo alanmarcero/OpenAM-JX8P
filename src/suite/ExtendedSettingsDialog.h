@@ -399,8 +399,6 @@ private:
                   [this](bool v) { settings_.qwertyCaptureEnabled = v; emitChange(); });
         addToggle("Enable Mouse Scroll-Wheel on Controls", settings_.scrollWheelEnabled,
                   [this](bool v) { settings_.scrollWheelEnabled = v; emitChange(); });
-        addToggle("Show Tooltips", settings_.tooltipsEnabled,
-                  [this](bool v) { settings_.tooltipsEnabled = v; emitChange(); });
 
         auto *saveDefBtn = page->make<juce::TextButton>("Save as Default Preferences");
         saveDefBtn->setBounds(12, y + 8, 220, 26);
