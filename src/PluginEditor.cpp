@@ -159,7 +159,7 @@ OpenJX8PEditor::OpenJX8PEditor(OpenJX8PProcessor& processor)
         c->onBeginGesture = [this](const juce::String& id) { proc_.uiBeginParamGesture(id); };
         c->onEndGesture = [this](const juce::String& id) { proc_.uiEndParamGesture(id); };
         c->onContextMenu = [this](const juce::String& id, juce::Component& anchor, const juce::MouseEvent&) {
-            showParamMenu(id, anchor);
+            showParamMenu({ id }, anchor);
         };
         ownedCheekControls_.add(c);
         cheekControls_.push_back(c);
@@ -211,7 +211,7 @@ OpenJX8PEditor::OpenJX8PEditor(OpenJX8PProcessor& processor)
 
     // ---- 6) Collapsible Authentic May 1985 PG-800 Deck ----
     pg800_.onParamContextMenu = [this](const juce::String& id, juce::Component& anchor, const juce::MouseEvent&) {
-        showParamMenu(id, anchor);
+        showParamMenu({ id }, anchor);
     };
     pg800_.setScrollWheelEnabled(proc_.getExtendedSettings().scrollWheelEnabled);
     stage_.addChildComponent(pg800_);
@@ -248,8 +248,9 @@ OpenJX8PEditor::OpenJX8PEditor(OpenJX8PProcessor& processor)
             return mono ? look_.monoMedium(h) : look_.condensedBold(h).withExtraKerningFactor(0.05f);
         };
         unisonStrip_.onParamContextMenu = [this](const juce::String& id, juce::Component& anchor, const juce::MouseEvent&) {
-            showParamMenu(id, anchor);
+            showParamMenu({ id }, anchor);
         };
+        unisonStrip_.onParamGroupMenu = [this](const std::vector<juce::String>& ids) { showParamMenu(ids, unisonStrip_); };
         unisonStrip_.onUndoCheckpoint = [this](const char* lbl) { proc_.pushUndoCheckpoint(lbl); };
         stage_.addAndMakeVisible(unisonStrip_);
     }
@@ -431,11 +432,11 @@ juce::Rectangle<int> OpenJX8PEditor::logicalToScreenRect(juce::Component& target
     return target.getScreenBounds();
 }
 
-void OpenJX8PEditor::showParamMenu(const juce::String& paramId, juce::Component& anchor) {
-    if (paramId.isEmpty()) return;
+void OpenJX8PEditor::showParamMenu(std::vector<juce::String> paramIds, juce::Component& anchor) {
+    if (paramIds.front().isEmpty()) return;
     juce::Component::SafePointer<OpenJX8PEditor> safe(this);
     proc_.midiCc().showMenu(
-        paramId,
+        std::move(paramIds),
         anchor,
         &look_,
         logicalToScreenRect(anchor),
