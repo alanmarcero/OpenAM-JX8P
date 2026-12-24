@@ -303,6 +303,14 @@ int runComprehensiveTests() {
             check(bSnap.activeBankId == "preset_b" && bSnap.activeBank == 3 && bSnap.activeToneNum == 2
                       && bVfd.startsWith(bSnap.romLoaded ? " -P3  " : "..P03 "),
                   "setStateInformation overrides Alan M Bank A back to preset_b");
+
+#if JUCE_MAC
+            const suite::LastSessionState sessionProbe{ proc2, "OpenAM-JX8P" };
+            const auto settingsFile = sessionProbe.standaloneSettingsFile();
+            std::printf("    (crash recovery reads %s)\n", settingsFile.getFullPathName().toRawUTF8());
+            check(settingsFile == juce::File("~/Library/Application Support/OpenAM-JX8P.settings"),
+                  "LastSessionState checks the settings file that the Standalone app writes");
+#endif
         }
 
         // 7) Bug #11: Patch Browser Title-Case stdCategory filter & 59-byte content hash + saveCurrentPatchToUserBank
