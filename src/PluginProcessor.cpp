@@ -2723,6 +2723,9 @@ void OpenJX8PProcessor::applyPatchStateBlock(const juce::MemoryBlock& mb, bool p
 
     if (auto paramsTree = t.getChildWithName(apvts.state.getType()); paramsTree.isValid())
         apvts.replaceState(paramsTree.createCopy());
+    // replaceState keeps a raw 0.6 in a bool. The host does not reread values here, so notify it.
+    for (auto* p : getParameters())
+        if (auto* b = dynamic_cast<juce::AudioParameterBool*>(p)) p->setValueNotifyingHost(b->get() ? 1.0f : 0.0f);
 
     ApvtsSyncBundle bundle;
     bool haveTone = false;
