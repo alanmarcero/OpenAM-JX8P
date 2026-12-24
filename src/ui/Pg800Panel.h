@@ -64,6 +64,17 @@ private:
             if (isMenuTrigger(e)) return;
             juce::TextButton::mouseDown(e);
         }
+        void mouseDrag(const juce::MouseEvent& e) override {
+            if (isMenuTrigger(e)) return;
+            juce::TextButton::mouseDrag(e);
+        }
+        void mouseUp(const juce::MouseEvent& e) override {
+            if (isMenuTrigger(e)) {
+                setState(juce::Button::buttonNormal);
+                return;
+            }
+            juce::TextButton::mouseUp(e);
+        }
     };
 
     SafeHardwareButton manualBtn_{ "MANUAL" };
