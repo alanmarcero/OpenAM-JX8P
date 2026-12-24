@@ -468,6 +468,15 @@ int runComprehensiveTests() {
                 us.buildAnalogModeMenu(analogMenu);
                 check(analogMenu.getNumItems() >= 5,
                       "Analog Unison right-click menu exposes Model, Body, and Vintage items");
+                bool hasLockItem = false;
+                for (juce::PopupMenu::MenuItemIterator it(analogMenu); it.next();)
+                    hasLockItem = hasLockItem || it.getItem().itemID == 400;
+                const int menusBefore = ed->openMenuCount();
+                us.applyAnalogModeMenuResult(400);
+                const bool lockMenuOpened = ed->openMenuCount() == menusBefore + 1;
+                juce::PopupMenu::dismissAllActiveMenus();
+                juce::MessageManager::getInstance()->runDispatchLoopUntil(50);
+                check(hasLockItem && lockMenuOpened, "ANALOG menu opens Lock Param, CC Assignment and Value");
             }
 
             // GlyphArrangement text-fit check on membrane pad labels using exact rendered font sizes
