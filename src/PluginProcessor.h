@@ -172,7 +172,8 @@ public:
     bool acceptsMidi() const override { return true; }
     bool producesMidi() const override { return true; }
     bool isMidiEffect() const override { return false; }
-    double getTailLengthSeconds() const override { return 4.0; }
+    // ROM release 127 reaches its firmware floor in 92.8 s; the chorus has no feedback.
+    double getTailLengthSeconds() const override { return 100.0; }
 
     int getNumPrograms() override { return 96; }
     int getCurrentProgram() override;
