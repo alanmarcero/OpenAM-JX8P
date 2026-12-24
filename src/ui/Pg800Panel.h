@@ -26,6 +26,7 @@ public:
     void setScrollWheelEnabled(bool enabled);
     void cancelAllGestures();
     void setHoverReadout(const juce::String& text);
+    const juce::String& hoverReadoutText() const noexcept { return hoverReadout_; }
 
     // Exposes all parametric controls for geometry non-overlap & every-slot MouseEvent verification.
     const std::vector<JX8PControl*>& allParamControls() const noexcept { return allControls_; }

@@ -740,6 +740,17 @@ int runComprehensiveTests() {
                 check(hasTooltipWindow, "The editor owns a TooltipWindow, so control tooltips show");
             }
 
+            // Hovering a left-cheek control shows its name and value in the readout
+            {
+                auto* vol = ed->leftCheekControls().front();
+                const auto ctr = vol->getLocalBounds().getCentre().toFloat();
+                vol->mouseEnter(makeEvent(*vol, ctr, juce::ModifierKeys::noModifiers));
+                const auto readout = ed->pg800Panel().hoverReadoutText();
+                vol->mouseExit(makeEvent(*vol, ctr, juce::ModifierKeys::noModifiers));
+                std::printf("    (hover VOLUME: readout \"%s\")\n", readout.toRawUTF8());
+                check(readout.startsWith("VOLUME: "), "Hovering a left-cheek control shows its name and value in the readout");
+            }
+
             // 61-Key Keybed: vertical velocity, off-keybed glissando release, QWERTY & Scale-Lock
             {
                 auto& kb = ed->keyboardView();
