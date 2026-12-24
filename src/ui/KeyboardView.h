@@ -42,6 +42,7 @@ private:
     std::array<bool, 128> activeNotes_{};
     int mouseNote_ = -1;
     float pressStartY_ = 0.0f;
+    bool pressureSent_ = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(KeyboardView)
 };

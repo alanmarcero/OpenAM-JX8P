@@ -577,6 +577,13 @@ void OpenJX8PProcessor::drainUiCommandsLocked() {
                 standalone_.setAftertouchSlider(c.f1);
                 lastAftertouchApvts_ = c.f1;
                 break;
+            case UiCmd::Type::KeyPressure:
+                // Keybed pressure is not MIDI input, so it skips the channel filter and curve.
+                // Only the audio thread reads rtSettings_.
+                sendMidiToActiveEngineLocked(juce::MidiMessage::channelPressureChange(board_.getBasicMidiChannel() + 1,
+                                                                                     juce::roundToInt(c.f1 * 127.0f)),
+                                             suite::RtSettings{});
+                break;
             case UiCmd::Type::KeyAssign:
                 standalone_.setKeyAssignMode(c.i1);
                 lastKeyAssignApvts_ = std::clamp(c.i1, 0, 5);
@@ -1844,6 +1851,18 @@ void OpenJX8PProcessor::setAftertouch(float norm01) {
     UiCmd c;
     c.type = UiCmd::Type::Aftertouch;
     c.f1 = v;
+    enqueueCmd(c);
+    std::unique_lock<std::mutex> lock(boardMutex_, std::try_to_lock);
+    if (lock.owns_lock()) {
+        drainUiCommandsLocked();
+        refreshSnapshotLocked();
+    }
+}
+
+void OpenJX8PProcessor::setKeyPressure(float norm01) {
+    UiCmd c;
+    c.type = UiCmd::Type::KeyPressure;
+    c.f1 = std::clamp(norm01, 0.0f, 1.0f);
     enqueueCmd(c);
     std::unique_lock<std::mutex> lock(boardMutex_, std::try_to_lock);
     if (lock.owns_lock()) {

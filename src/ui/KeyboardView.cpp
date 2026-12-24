@@ -46,6 +46,8 @@ void KeyboardView::releaseMouseNote() {
     mouseNote_ = -1;
     activeNotes_[size_t(oldNote)] = false;
     if (onNoteEvent) onNoteEvent(oldNote, 0);
+    if (pressureSent_ && onAftertouchDrag) onAftertouchDrag(0.0f);
+    pressureSent_ = false;
     repaint();
 }
 
@@ -235,6 +237,7 @@ void KeyboardView::mouseDrag(const juce::MouseEvent& e) {
     if (onAftertouchDrag && std::abs(e.position.y - pressStartY_) > 8.0f) {
         const float delta = std::clamp((e.position.y - pressStartY_) / 70.0f, 0.0f, 1.0f);
         onAftertouchDrag(delta);
+        pressureSent_ = true;
     }
 }
 

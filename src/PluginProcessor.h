@@ -209,6 +209,7 @@ public:
     void setEditSlider(float norm01);
     void setPitchBend(float bipolar);
     void setAftertouch(float norm01);
+    void setKeyPressure(float norm01);
     void setKeyAssignMode(int mode0to5);
     void setAftertouchMode(int mode0to3);
     void setBendLfoDepth(uint8_t val7);
@@ -283,7 +284,7 @@ private:
     struct UiCmd {
         enum class Type : uint8_t {
             PressBtn, BendRange, PortaOn, HoldPedal, ModTrig, ModWheel, PortaTime, EditSlider,
-            PitchBend, Aftertouch, KeyAssign, AtMode, BendLfo, UniDetune, IntProtect, CartIns,
+            PitchBend, Aftertouch, KeyPressure, KeyAssign, AtMode, BendLfo, UniDetune, IntProtect, CartIns,
             CartProt, Pg800, PgManual, SelectEditParam, LocalKey, Audition, Panic
         } type = Type::Panic;
         int i1 = 0;

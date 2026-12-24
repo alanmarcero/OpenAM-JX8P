@@ -206,7 +206,7 @@ OpenJX8PEditor::OpenJX8PEditor(OpenJX8PProcessor& processor)
 
     // ---- 5) 61-Key Velocity + Aftertouch Keybed over Dark Black Dust Felt ----
     keyboard_.onNoteEvent = [this](int note, int vel) { proc_.sendLocalKey(note, vel); };
-    keyboard_.onAftertouchDrag = [this](float norm) { proc_.setAftertouch(norm); };
+    keyboard_.onAftertouchDrag = [this](float norm) { proc_.setKeyPressure(norm); };
     stage_.addAndMakeVisible(keyboard_);
 
     // ---- 6) Collapsible Authentic May 1985 PG-800 Deck ----
