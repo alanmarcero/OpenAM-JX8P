@@ -698,6 +698,41 @@ int runComprehensiveTests() {
                 check(cell21 == "21 MODE", "EDIT MAP cell 21 reads 21 MODE, as the printed EDIT MAP does");
             }
 
+            // A right-click or Alt-click that moves before mouse-up does not fire a top-bar or PG-800 button
+            {
+                std::function<juce::TextButton*(juce::Component&, const juce::String&)> findButton =
+                    [&](juce::Component& parent, const juce::String& text) -> juce::TextButton* {
+                    for (auto* child : parent.getChildren()) {
+                        if (auto* b = dynamic_cast<juce::TextButton*>(child); b != nullptr && b->getButtonText() == text) return b;
+                        if (auto* b = findButton(*child, text)) return b;
+                    }
+                    return nullptr;
+                };
+                int fired = 0;
+                for (const char* text : { "LOAD ROM", "MANUAL" }) {
+                    auto* b = findButton(*ed, text);
+                    if (b == nullptr) {
+                        ++fired;
+                        continue;
+                    }
+                    const auto savedClick = b->onClick;
+                    b->onClick = [&fired] { ++fired; };
+                    for (int mods : { int(juce::ModifierKeys::rightButtonModifier),
+                                      int(juce::ModifierKeys::leftButtonModifier | juce::ModifierKeys::altModifier) }) {
+                        juce::Component& bc = *b; // Button hides the mouse callbacks
+                        const auto ctr = b->getLocalBounds().getCentre().toFloat();
+                        bc.mouseDown(makeEvent(*b, ctr, juce::ModifierKeys(mods)));
+                        bc.mouseDrag(makeEvent(*b, ctr.translated(1.0f, 0.0f), juce::ModifierKeys(mods)));
+                        // A drag with the pointer over the button leaves it down; a headless test has no pointer
+                        b->setState(juce::Button::buttonDown);
+                        bc.mouseUp(makeEvent(*b, ctr.translated(1.0f, 0.0f), juce::ModifierKeys(mods)));
+                        b->setState(juce::Button::buttonNormal);
+                    }
+                    b->onClick = savedClick;
+                }
+                check(fired == 0, "A right-click or Alt-click that moves 1 px fires no top-bar or PG-800 button");
+            }
+
             // 61-Key Keybed: vertical velocity, off-keybed glissando release, QWERTY & Scale-Lock
             {
                 auto& kb = ed->keyboardView();

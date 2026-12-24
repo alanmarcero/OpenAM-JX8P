@@ -113,6 +113,17 @@ private:
             if (jx8p_ui::isMenuTrigger(e)) return;
             juce::TextButton::mouseDown(e);
         }
+        void mouseDrag(const juce::MouseEvent& e) override {
+            if (jx8p_ui::isMenuTrigger(e)) return;
+            juce::TextButton::mouseDrag(e);
+        }
+        void mouseUp(const juce::MouseEvent& e) override {
+            if (jx8p_ui::isMenuTrigger(e)) {
+                setState(juce::Button::buttonNormal);
+                return;
+            }
+            juce::TextButton::mouseUp(e);
+        }
         void mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& w) override {
             if (onWheel && w.deltaY != 0.0f) {
                 onWheel(w);
