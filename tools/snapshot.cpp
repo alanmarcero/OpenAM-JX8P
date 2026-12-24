@@ -654,6 +654,42 @@ int runComprehensiveTests() {
                 pumpBlocksPeak(proc, 4);
             }
 
+            // A vertical keybed drag is key pressure: the AFTER TOUCH slider keeps its value and the pressure ends at mouse-up
+            {
+                auto& kb = ed->keyboardView();
+                const int prevProgram = proc.getCurrentProgram();
+                proc.setCurrentProgram(8); // ORGAN 1: instant envelopes, steady level
+                proc.setAftertouchMode(3);
+                proc.setAftertouch(0.5f);
+                juce::MidiBuffer noPressure; // clear pressure left by earlier checks
+                noPressure.addEvent(juce::MidiMessage::channelPressureChange(1, 0), 0);
+                pumpBlocksPeak(proc, 100, &noPressure);
+                const auto key = kb.keyBoundsForNote(60);
+                const juce::Point<float> top{ key.getX() + key.getWidth() * 0.3f, key.getY() + 6.0f };
+                const auto low = top.translated(0.0f, std::min(75.0f, key.getHeight() - 12.0f));
+                auto pressPeak = [&](bool drag) {
+                    kb.mouseDown(makeEvent(kb, top, juce::ModifierKeys::leftButtonModifier));
+                    if (drag) kb.mouseDrag(makeEvent(kb, low, juce::ModifierKeys::leftButtonModifier));
+                    pumpBlocksPeak(proc, 60);
+                    const float pk = pumpBlocksPeak(proc, 60);
+                    kb.mouseUp(makeEvent(kb, drag ? low : top, juce::ModifierKeys::leftButtonModifier));
+                    pumpBlocksPeak(proc, 200);
+                    return pk;
+                };
+                const float plain = pressPeak(false);
+                const float pressed = pressPeak(true);
+                const float after = pressPeak(false);
+                const float slider = proc.apvts.getRawParameterValue("aftertouch")->load();
+                std::printf("    (keybed drag: plain peak %.4f, dragged %.4f, plain after %.4f, AFTER TOUCH slider %.3f)\n",
+                            plain, pressed, after, slider);
+                check(std::abs(slider - 0.5f) < 1e-3f && pressed > plain * 1.2f && after * 1.2f < pressed,
+                      "A vertical keybed drag sends key pressure, keeps the AFTER TOUCH slider and ends at mouse-up");
+                proc.setAftertouch(0.0f);
+                proc.setAftertouchMode(0);
+                proc.setCurrentProgram(prevProgram);
+                pumpBlocksPeak(proc, 40);
+            }
+
             // 61-Key Keybed: vertical velocity, off-keybed glissando release, QWERTY & Scale-Lock
             {
                 auto& kb = ed->keyboardView();
