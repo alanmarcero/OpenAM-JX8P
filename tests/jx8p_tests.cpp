@@ -155,6 +155,13 @@ int main(int argc, char** argv) {
     check(board2.loadState(state.data(), state.size()), "loadState restored full synth state cleanly");
     check(board2.getCurrentParamValue(23) == 120, "Restored unsaved PG-800 edit parameter (VCF FREQ=120)");
 
+    // 9b. Host automation floods the PG-800 port; the last value must still land
+    for (int i = 0; i < 1500; ++i) board2.sendPg800Param(23, uint8_t((i * 37) & 0x7F));
+    board2.sendPg800Param(23, 64);
+    board2.runMilliseconds(3000.0);
+    std::printf("  After 1500 PG-800 writes ending at 64: param[23]=%d\n", board2.getCurrentParamValue(23));
+    check(board2.getCurrentParamValue(23) == 64, "PG-800 write flood keeps the last VCF Cutoff value");
+
     check(board.cpuA().trapCount == 0 && board.cpuB().illegalCount == 0,
           "Zero CPU traps or illegal opcodes across entire test run");
 
