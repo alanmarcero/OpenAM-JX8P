@@ -1315,6 +1315,10 @@ void OpenJX8PProcessor::setStateInformation(const void* data, int sizeInBytes) {
             suite::resetMissingUnisonParams(apvts, xml->getChildByName(apvts.state.getType()));
         }
 
+        // replaceState keeps a raw host value, such as 0.6, in a bool parameter.
+        for (auto* p : getParameters())
+            if (auto* b = dynamic_cast<juce::AudioParameterBool*>(p)) p->setValue(b->get() ? 1.0f : 0.0f);
+
         const juce::String savedRom = root.getProperty("romPath").toString();
         if (savedRom.isNotEmpty() && savedRom != loadedRomPath_) {
             const juce::File rf(savedRom);

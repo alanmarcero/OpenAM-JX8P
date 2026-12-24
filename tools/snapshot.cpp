@@ -304,6 +304,16 @@ int runComprehensiveTests() {
                       && bVfd.startsWith(bSnap.romLoaded ? " -P3  " : "..P03 "),
                   "setStateInformation overrides Alan M Bank A back to preset_b");
 
+            // replaceState keeps a raw host value, such as 0.6, in a bool parameter
+            auto* portaOn = proc2.apvts.getParameter("porta_on");
+            portaOn->setValueNotifyingHost(1.0f);
+            juce::MemoryBlock stateBool;
+            proc2.getStateInformation(stateBool);
+            portaOn->setValueNotifyingHost(0.6f);
+            proc2.setStateInformation(stateBool.getData(), int(stateBool.getSize()));
+            std::printf("    (porta_on after restore: %.4f)\n", portaOn->getValue());
+            check(portaOn->getValue() == 1.0f, "setStateInformation restores a bool parameter that held a raw 0.6");
+
 #if JUCE_MAC
             const suite::LastSessionState sessionProbe{ proc2, "OpenAM-JX8P" };
             const auto settingsFile = sessionProbe.standaloneSettingsFile();
