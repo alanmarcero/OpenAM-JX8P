@@ -690,6 +690,14 @@ int runComprehensiveTests() {
                 pumpBlocksPeak(proc, 40);
             }
 
+            // EDIT MAP cell 21 matches the printed map
+            {
+                juce::String cell21;
+                for (const auto& cell : ed->editMapCells())
+                    if (cell.editCode == 21 && cell.paramIndex == 255) cell21 = cell.label;
+                check(cell21 == "21 MODE", "EDIT MAP cell 21 reads 21 MODE, as the printed EDIT MAP does");
+            }
+
             // 61-Key Keybed: vertical velocity, off-keybed glissando release, QWERTY & Scale-Lock
             {
                 auto& kb = ed->keyboardView();
