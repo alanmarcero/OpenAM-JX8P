@@ -161,6 +161,10 @@ OpenJX8PEditor::OpenJX8PEditor(OpenJX8PProcessor& processor)
         c->onContextMenu = [this](const juce::String& id, juce::Component& anchor, const juce::MouseEvent&) {
             showParamMenu({ id }, anchor);
         };
+        c->onHoverChanged = [this](const juce::String& id, const juce::String& lbl, bool entered) {
+            if (auto* p = proc_.apvts.getParameter(id); p != nullptr && entered)
+                pg800_.setHoverReadout(lbl + ": " + p->getCurrentValueAsText());
+        };
         ownedCheekControls_.add(c);
         cheekControls_.push_back(c);
         stage_.addAndMakeVisible(c);
