@@ -196,6 +196,7 @@ private:
     OpenJX8PProcessor& proc_;
     jx8p_ui::JX8PLook look_;
     Stage stage_{ *this };
+    juce::TooltipWindow tooltipWindow_{ this, 500 };
 
     // Unified 34 px top studio utility bar controls
     juce::ComboBox bankBox_;

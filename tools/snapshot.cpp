@@ -733,6 +733,13 @@ int runComprehensiveTests() {
                 check(fired == 0, "A right-click or Alt-click that moves 1 px fires no top-bar or PG-800 button");
             }
 
+            // Tooltips need a TooltipWindow
+            {
+                bool hasTooltipWindow = false;
+                for (auto* child : ed->getChildren()) hasTooltipWindow |= dynamic_cast<juce::TooltipWindow*>(child) != nullptr;
+                check(hasTooltipWindow, "The editor owns a TooltipWindow, so control tooltips show");
+            }
+
             // 61-Key Keybed: vertical velocity, off-keybed glissando release, QWERTY & Scale-Lock
             {
                 auto& kb = ed->keyboardView();
