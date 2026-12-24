@@ -757,6 +757,20 @@ int runComprehensiveTests() {
         check(susPlayed > 0.01f && susTail < 1e-4f, pass == 0 ? "Standalone: a sustained note whose note-off and pedal-up came while bypassed releases"
                                                               : "ROM: a sustained note whose note-off and pedal-up came while bypassed releases");
 
+        // A VST3 host can send a note-off in a zero-sample process call
+        juce::MidiBuffer zeroOn;
+        zeroOn.addEvent(juce::MidiMessage::noteOn(1, 64, juce::uint8(100)), 7);
+        const float zeroPlayed = pumpBlocksPeak(proc, 40, &zeroOn);
+        juce::MidiBuffer zeroOff;
+        zeroOff.addEvent(juce::MidiMessage::noteOff(1, 64), 0);
+        juce::AudioBuffer<float> emptyBuf(2, 0);
+        proc.processBlock(emptyBuf, zeroOff);
+        pumpBlocksPeak(proc, 2 * 48000 / 256);
+        const float zeroTail = pumpBlocksPeak(proc, 24000 / 256);
+        std::printf("    (%s: note-off sent in a zero-sample block: played peak %.4f, tail peak %.6f)\n", mode, zeroPlayed, zeroTail);
+        check(zeroPlayed > 0.01f && zeroTail < 1e-4f, pass == 0 ? "Standalone: a note-off sent in a zero-sample block still releases the note"
+                                                                : "ROM: a note-off sent in a zero-sample block still releases the note");
+
         // A key-up must not be lost when the UI command queue fills while another thread holds the board lock
         {
             std::promise<void> lockedReady;

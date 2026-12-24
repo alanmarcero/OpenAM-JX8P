@@ -369,7 +369,7 @@ private:
     int pendingEditTapHead_ = 0;
     int pendingEditTapCount_ = 0;
     double pendingEditTapWaitMs_ = 0.0;
-    juce::MidiBuffer deferredMidi_; // MIDI from blocks that missed boardMutex_, played at the next block
+    juce::MidiBuffer deferredMidi_; // MIDI from blocks that missed boardMutex_ or had zero samples, played at the next block
     mutable suite::TripleBuffer<JX8PUiSnapshotPod> snapPodBuf_;
 
     std::atomic<float> peakL_{ 0.0f };
