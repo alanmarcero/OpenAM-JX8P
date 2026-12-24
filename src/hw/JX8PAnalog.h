@@ -8,7 +8,7 @@ namespace jx8p {
 
 /**
  * Hardware-level emulation of the JX-8P 6-voice analog synthesizer board:
- *   - 4x Intel 8253 PITs (12 DCO counters, 2.0 MHz master clock + 8155 PLL DCO2 fine-tune)
+ *   - 4x Intel 8253 PITs (12 DCO counters, 4.0 MHz master clock + 8155 timer DCO2 pulse swallow)
  *   - uPD8155H Port A/B/C digital control latches & fine-tune timer
  *   - 12-bit DAC + 5x CD4051 Sample-and-Hold analog multiplexers (36 hold capacitors)
  *   - 6x Dual-DCO analog waveshapers (Saw, Square, Narrow Pulse, Noise, Sync 1/2, XMOD)
