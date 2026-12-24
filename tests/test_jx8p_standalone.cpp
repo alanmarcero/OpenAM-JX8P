@@ -337,7 +337,7 @@ int main() {
             tone[43] = 0;
             tone[52] = 0;
             tone[54] = 127;
-            tone[55] = 42;
+            tone[55] = 13;
             tone[58] = modes[mi];
             JX8PStandaloneEngine e;
             e.setSampleRate(48000.0);
@@ -377,6 +377,32 @@ int main() {
                   "JX-8P standalone release fades smoothly through <-66 dB tail to silence");
             ++mi;
         }
+    }
+
+    // 15) ENV-2 at 96 matches the v2.1 firmware probe: attack reaches 90% in 4.64 s, release falls 20 dB in 8.24 s
+    {
+        auto tone = JX8PSysex::makeInitTone();
+        tone[52] = 96;
+        tone[54] = 127;
+        tone[55] = 96;
+        tone[58] = 96;
+        JX8PStandaloneEngine e;
+        e.setSampleRate(48000.0);
+        e.loadTone59(tone, 2, 0);
+        std::vector<float> wl(480), wr(480);
+        std::vector<double> vca;
+        e.noteOn(36, 127);
+        for (int w = 0; w < 2000; ++w) {
+            if (w == 800) e.noteOff(36);
+            e.processAudio(wl.data(), wr.data(), 480, 1.0f);
+            vca.push_back(double(e.analog().getShChannel(0xE0)));
+        }
+        const double held = vca[799];
+        const double t90 = double(std::find_if(vca.begin(), vca.end(), [held](double c) { return c >= 0.9 * held; }) - vca.begin() + 1) * 0.01;
+        const double t20 = double(std::find_if(vca.begin() + 800, vca.end(), [held](double c) { return c <= 0.1 * held; }) - vca.begin() - 799) * 0.01;
+        std::printf("  ENV-2 at 96: attack 90%% in %.2f s, release -20 dB in %.2f s\n", t90, t20);
+        check(held > 0.0 && std::abs(t90 - 4.64) < 0.25 * 4.64 && std::abs(t20 - 8.24) < 0.25 * 8.24,
+              "ENV-2 attack and release times match the v2.1 firmware within 25%");
     }
 
     std::printf("=== test_jx8p_standalone: %s (%d failures) ===\n", gFails == 0 ? "PASS" : "FAIL", gFails);

@@ -263,10 +263,9 @@ double JX8PStandaloneEngine::envKeyFollowScale(int midiNote, int kfStep) noexcep
 }
 
 float JX8PStandaloneEngine::rate7ToSeconds(uint8_t val7, bool isAttack) noexcept {
-    const double n = double(std::clamp<int>(val7, 0, 127)) / 127.0;
-    const double minSec = isAttack ? 0.002 : 0.006;
-    const double maxSec = isAttack ? 4.5 : 8.0;
-    return float(minSec * std::pow(maxSec / minSec, n));
+    // v2.1 firmware time constant: 10.6 ms at 0 to 23.2 s at 127. Attack 0 is instant.
+    if (isAttack && val7 == 0) return 0.0f;
+    return float(0.010625 * std::pow(2184.5, double(std::clamp<int>(val7, 0, 127)) / 127.0));
 }
 
 float JX8PStandaloneEngine::evaluateEnvSource(const Voice& v, int modeStep) const noexcept {
@@ -483,7 +482,8 @@ void JX8PStandaloneEngine::stepAdsr(AdsrState& env, float aSec, float dSec, floa
         return;
     }
     if (env.stage == EnvStage::Attack) {
-        const float step = float(dtSec / std::max(0.001, double(aSec)));
+        // Firmware: RC charge toward 1.246 x full scale, linear below a quarter.
+        const float step = float(dtSec / std::max(0.001, double(aSec))) * std::min(0.996f, 1.246f - env.value);
         env.value += step;
         if (env.value >= 1.0f) {
             env.value = 1.0f;
@@ -492,7 +492,7 @@ void JX8PStandaloneEngine::stepAdsr(AdsrState& env, float aSec, float dSec, floa
         return;
     }
     if (env.stage == EnvStage::Decay) {
-        const float coeff = float(1.0 - std::exp(-dtSec / std::max(0.002, double(dSec) * 0.35)));
+        const float coeff = float(1.0 - std::exp(-dtSec / std::max(0.002, double(dSec))));
         env.value += (sus - env.value) * coeff;
         if (std::abs(env.value - sus) < 0.002f) {
             env.value = sus;
@@ -504,7 +504,7 @@ void JX8PStandaloneEngine::stepAdsr(AdsrState& env, float aSec, float dSec, floa
         env.value = sus;
         return;
     }
-    const float coeff = float(1.0 - std::exp(-dtSec / std::max(0.003, double(rSec) * 0.35)));
+    const float coeff = float(1.0 - std::exp(-dtSec / std::max(0.003, double(rSec))));
     env.value -= env.value * coeff;
     if (env.value < 1.5e-5f) {
         env.value = 0.0f;
