@@ -311,6 +311,11 @@ int runComprehensiveTests() {
             check(settingsFile == juce::File("~/Library/Application Support/OpenAM-JX8P.settings"),
                   "LastSessionState checks the settings file that the Standalone app writes");
 #endif
+            check(suite::LastSessionState::isPluginHelperProcessName("auvaltool")
+                      && suite::LastSessionState::isPluginHelperProcessName("pluginval")
+                      && suite::LastSessionState::isPluginHelperProcessName("vst3plugintesthost")
+                      && !suite::LastSessionState::isPluginHelperProcessName("reaper"),
+                  "LastSessionState stays off in auval, pluginval and the VST3 test host");
         }
 
         // 7) Bug #11: Patch Browser Title-Case stdCategory filter & 59-byte content hash + saveCurrentPatchToUserBank
