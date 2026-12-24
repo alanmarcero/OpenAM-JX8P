@@ -314,6 +314,20 @@ int runComprehensiveTests() {
             std::printf("    (porta_on after restore: %.4f)\n", portaOn->getValue());
             check(portaOn->getValue() == 1.0f, "setStateInformation restores a bool parameter that held a raw 0.6");
 
+            // A/B compare also calls replaceState
+            std::vector<juce::AudioProcessorParameter*> bools;
+            for (auto* p : proc2.getParameters())
+                if (dynamic_cast<juce::AudioParameterBool*>(p) != nullptr) bools.push_back(p);
+            proc2.selectAbSlot(0);
+            for (auto* p : bools) p->setValueNotifyingHost(1.0f);
+            proc2.selectAbSlot(1);
+            for (auto* p : bools) p->setValueNotifyingHost(0.6f);
+            pumpBlocksPeak(proc2, 1); // A/B reads porta_on back from the engine, which a block updates
+            proc2.selectAbSlot(0);
+            for (auto* p : bools) std::printf("    (%s after A/B: %.4f)\n", p->getName(64).toRawUTF8(), p->getValue());
+            check(!bools.empty() && std::all_of(bools.begin(), bools.end(), [](auto* p) { return p->getValue() == 1.0f; }),
+                  "A/B compare restores bool parameters that held a raw 0.6");
+
 #if JUCE_MAC
             const suite::LastSessionState sessionProbe{ proc2, "OpenAM-JX8P" };
             const auto settingsFile = sessionProbe.standaloneSettingsFile();
