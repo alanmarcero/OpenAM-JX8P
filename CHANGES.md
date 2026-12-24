@@ -1,5 +1,25 @@
 # Changelog
 
+## 2.0.2 - 2026-12-24
+
+- In Standalone Silicon mode (no ROMs), the ENV-1 and ENV-2 times follow the v2.1 firmware, with a time constant from 10.6 ms at 0 to 23.2 s at 127. They ran 6 to 9 times fast: release 127 fell 20 dB in 6.4 s against 57 s on the firmware, and attack 96 reached 90% in 0.62 s against 4.64 s.
+- In ROM mode, fast host automation keeps its last value. A burst of changes filled the PG-800 queue and the MIDI input and lost the final value: VCF Cutoff stayed at 36 with the parameter at 45, and Key Assign stayed at UNISON 1 with the parameter at POLY 1.
+- A vertical drag on a held keybed key sends key pressure and ends it on release. It moved the AFTER TOUCH slider and left it there, so the effect stayed on after the key came up.
+- The plugin reports a 140 s tail that covers the longest release, so offline bounces keep the whole tail. It reported 4 s.
+- A note-off that the host sends in an empty (zero-sample) process call ends the note. The note kept sounding.
+- Switch parameters restore as fully on or off after a session load, A/B, undo, redo, revert, paste or .jx8ppatch import. A host value such as 0.6 stayed in place.
+- The SoftClip safety limiter passes audio below 0.70 x the ceiling unchanged. It changed a -6 dBFS sine by up to 0.04.
+- A right-click on the ANALOG unison item offers Lock Param, CC Assignment and Value for Unison Model, Unison Body Anchor and Unison Vintage Drift. It opened only the quick menu.
+- A right-click or Alt-click that moves slightly no longer fires a top-bar button or a PG-800 button such as MANUAL or WRITE.
+- The top-bar buttons and the bank selector show their tooltips. No tooltip appeared.
+- With the PG-800 open, hovering a left-cheek control (VOLUME, AFTER TOUCH, EDIT, BEND RANGE, PORTAMENTO or ON/OFF) shows its name and value in the PG-800 readout.
+- EDIT MAP cell 21 reads 21 MODE, as on the printed map. It read 21 OMNI.
+- Extended Settings no longer shows a Show Tooltips toggle that had no effect.
+- Standalone crash recovery reads the settings file the app writes, so the autosave survives a crash.
+- pluginval, auval and the VST3 test host no longer write the last-session file.
+- Three bundled tones that carried a manufacturer name are renamed MINI BASS (two tones) and JX-8P FAT.
+- The 2.0.1 changelog entry lists the Analog Unison controls that the panel shows. It listed a POLY control that does not exist.
+
 ## 2.0.1 — 2026-12-23
 
 ### Added & Fixed
