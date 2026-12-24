@@ -3,7 +3,7 @@
 ## 2.0.1 — 2026-12-23
 
 ### Added & Fixed
-- Added front-panel Analog Unison stage (`ON`, `POLY`, `ANALOG`, `VOICES`, `DETUNE`, `SPREAD`) and removed manufacturer brand names across UI, presets, and docs.
+- Added front-panel Analog Unison stage (`UNISON` on/off, mode button `CLASSIC` / `ANALOG 60` / `ANA FULL`, `VOICES`, `DETUNE`, `SPREAD`) and removed manufacturer brand names across UI, presets, and docs.
 - Smoothed `IR3R05` VCA release toe and lowered standalone release floor to `-96.5 dB` for seamless fade-out to silence.
 
 ## 2.0.0 — 2026-12-16
