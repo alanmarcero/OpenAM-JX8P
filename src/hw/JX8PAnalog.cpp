@@ -82,6 +82,15 @@ void JX8PAnalog::updateCoefficients() noexcept {
     for (int s = 1; s < 4; ++s) {
         hpfAlpha_[s] = float(std::exp(-2.0 * kPi * kHpfHz[s] * invSr));
     }
+    // HPF step 0 Y0 shelf (Service Manual p. 28): t1 = R77*C111, t2 = R77*(C111 + C115), t3 = R80*C113
+    const double kt1 = 2.0 * sr * 47e3 * 0.047e-6;
+    const double kt2 = 2.0 * sr * 47e3 * 0.057e-6;
+    const double kt3 = 2.0 * sr * 100e3 * 0.022e-6;
+    shelfB0_   = float((1.0 + kt1) / (1.0 + kt2));
+    shelfB1_   = float((1.0 - kt1) / (1.0 + kt2));
+    shelfA1_   = float((1.0 - kt2) / (1.0 + kt2));
+    shelfLpB_  = float(1.0 / (1.0 + kt3));
+    shelfLpA1_ = float((1.0 - kt3) / (1.0 + kt3));
     for (int v = 0; v < 6; ++v) voices_[v].cachedVcfSm = -1.0f;
     for (int v = 0; v < 6; ++v) {
         voices_[v].hb1.reset();
@@ -144,6 +153,7 @@ void JX8PAnalog::reset() {
     chorusPostLpfL_.reset();
     chorusPostLpfR_.reset();
     hpfPrevIn_ = hpfPrevOut_ = 0.0f;
+    shelfZ_ = shelfLpZ_ = 0.0f;
     dcInL_ = dcOutL_ = dcInR_ = dcOutR_ = 0.0f;
     std::memset(scopeBuf_, 0, sizeof(scopeBuf_));
     scopeWritePos_ = 0;
@@ -651,14 +661,25 @@ void JX8PAnalog::renderSample(float& outL, float& outR) {
     if (hpfStep == 0) {
         hpfPrevIn_ = 0.0f;
         hpfPrevOut_ = 0.0f;
+        // Y0 shelf: T0(s) = R87/R79 + (R87/R86) * h1(s) * (1 + (R80/R81) / (1 + s*t3))
+        const float h1 = shelfB0_ * voiceSum + shelfZ_;
+        shelfZ_ = flushDenormal(shelfB1_ * voiceSum - shelfA1_ * h1);
+        const float lp = shelfLpB_ * h1 + shelfLpZ_;
+        shelfLpZ_ = flushDenormal(shelfLpB_ * h1 - shelfLpA1_ * lp);
+        voiceSum += 0.47f * (h1 + (100.0f / 47.0f) * lp);
     }
     if (hpfStep > 0) {
+        shelfZ_ = 0.0f;
+        shelfLpZ_ = 0.0f;
         // Input gain (1 + alpha) / 2 gives the unity passband of R87/R83 and R87/R85
         const float hp = hpfAlpha * hpfPrevOut_ + 0.5f * (1.0f + hpfAlpha) * (voiceSum - hpfPrevIn_);
         hpfPrevIn_  = voiceSum;
         hpfPrevOut_ = flushDenormal(hp);
         voiceSum = hp;
     }
+    // Normalize by T0(inf) = 1 + 0.47 * (47 / 57) so HPF 0 treble stays at unity and presets do not clip.
+    constexpr float kHpf0TrebleTrim = float(57.0 / 79.09);
+    voiceSum *= kHpf0TrebleTrim;
 
     const float dryMono = voiceSum * (masterSm_ * 0.72f);
 
