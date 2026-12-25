@@ -593,10 +593,6 @@ void JX8PStandaloneEngine::stepControlTick(double dtSec) {
     const int mixDynStep   = (tone_[31] >> 5) & 3;
     const int mixEnvMode   = (tone_[32] >> 5) & 3;
 
-    const float vcfBase    = float(tone_[34]) / 127.0f;
-    const float vcfLfoAmt  = float(tone_[36]) / 127.0f;
-    const float vcfEnvAmt  = float(tone_[37]) / 127.0f;
-    const float vcfKeyAmt  = float(tone_[38]) / 127.0f;
     const int vcfDynStep   = (tone_[39] >> 5) & 3;
     const int vcfEnvMode   = (tone_[40] >> 5) & 3;
     const int vcaDynStep   = (tone_[42] >> 5) & 3;
@@ -673,12 +669,15 @@ void JX8PStandaloneEngine::stepControlTick(double dtSec) {
         const float mix2Out = std::clamp(mix2Base + mixEnvVal * mixEnvAmt * 0.65f, 0.0f, 1.0f);
         writeSh(uint8_t(0xD0 + i), uint16_t(std::lround(mix2Out * 4095.0f)));
 
-        // VCF Cutoff CV (Base + ENV*Dyn + LFO + KeyFollow + Aftertouch Brilliance)
+        // VCF Cutoff CV matches CPU B (jx8-21b.rom 0x14EC..0x1580): 32 codes/step, C2 key-follow anchor, 320 codes/oct at KEY 83.
         const float vcfEnvVal = evaluateEnvSource(v, vcfEnvMode) * velocityScale(v.velocity, vcfDynStep);
-        const float keyFollow = float((v.currentNote - 60.0) / 60.0) * vcfKeyAmt * 0.45f;
-        const float vcfLfo = float(lfoVoice) * vcfLfoAmt * 0.35f;
-        const float vcfCv = std::clamp(vcfBase * 0.85f + vcfEnvVal * vcfEnvAmt * 0.75f + vcfLfo + keyFollow + atBrill * 0.35f, 0.0f, 1.0f);
-        writeSh(uint8_t(0xD8 + i), uint16_t(std::lround(vcfCv * 4095.0f)));
+        const float baseAndKey = std::min(4095.0f,
+            32.0f * float(tone_[34])
+            + 0.25f * float(std::max(0.0, v.currentNote - 36.0)) * float(tone_[38])
+            + 1016.0f * atBrill);
+        const float afterLfo = std::clamp(baseAndKey + float(lfoVoice) * (191.0f / 16.0f) * float(tone_[36]), 0.0f, 4095.0f);
+        const float vcfDac = std::clamp(afterLfo + vcfEnvVal * 31.875f * float(tone_[37]), 0.0f, 4095.0f);
+        writeSh(uint8_t(0xD8 + i), uint16_t(std::lround(vcfDac)));
         writeSh(uint8_t(0xE0 + i), uint16_t(std::lround(vcaOut * 4095.0f)));
     }
 }

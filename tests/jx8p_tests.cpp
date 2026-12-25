@@ -451,6 +451,39 @@ int main(int argc, char** argv) {
                   "DCO2 clock drops 1 pulse per 8155 timer count");
         }
 
+        // Regression JX8P-009: the VCF CV is 320 DAC codes per octave. VCF KEY 83 (= 100%, owner's manual p. 17)
+        // adds 320 codes per octave, and the Service Manual p. 10 test tone puts VCF FREQ 54 (2240) on A4.
+        {
+            jx8p::JX8PAnalog vcfAn;
+            constexpr double kSr = 48000.0;
+            auto setSh = [&](uint8_t ch, uint16_t val12) {
+                vcfAn.writeMuxSelect(ch);
+                vcfAn.writeDac12(uint8_t((val12 & 0x0F) << 4), uint8_t(val12 >> 4));
+                vcfAn.writeShStrobe(true);
+                vcfAn.writeShStrobe(false);
+            };
+            auto fundamental = [&](uint16_t div, uint16_t vcf12) {
+                setupAnalogVoice(vcfAn, kSr, div, div, 0x42, 0x2D);
+                setSh(0xD0, 400); // Low mix2 keeps the tanh stages linear
+                setSh(0xD8, vcf12);
+                float l = 0.0f, r = 0.0f;
+                int w = 0;
+                while (w < 4800) {
+                    vcfAn.renderSample(l, r);
+                    ++w;
+                }
+                std::vector<float> sig(9600);
+                std::for_each(sig.begin(), sig.end(), [&](float& s) { vcfAn.renderSample(s, r); });
+                return dftMag(sig, vcfAn.getVoiceFreqHz(0, 1), kSr);
+            };
+            // At f = fc each of the 4 poles gives -3.01 dB
+            const double a4Db = 20.0 * std::log10(fundamental(2251, 2240) / fundamental(2251, 4095));
+            const double a5Db = 20.0 * std::log10(fundamental(1125, 2560) / fundamental(1125, 4095));
+            std::printf("  VCF CV scale: A4 at 2240 = %.2f dB, A5 at 2560 = %.2f dB (want -12.04)\n", a4Db, a5Db);
+            check(std::abs(a4Db + 12.04) < 0.3 && std::abs(a5Db + 12.04) < 0.3,
+                  "VCF CV is 320 codes per octave with FREQ 54 on A4");
+        }
+
         // Regression JX8P-010: chorus LFO rate from IC26 (Service Manual p. 28). The R58/R57 Schmitt trigger and
         // the R60/R61/C62 integrator give 1.14 Hz with Q11 off (Chorus II) and 0.72 Hz with Q11 on (Chorus I).
         {
@@ -459,7 +492,7 @@ int main(int argc, char** argv) {
                 setupAnalogVoice(lfoAn, 48000.0, 10000, 10000, portB, 0x2D);
                 // VCF at 99 Hz makes the 99 Hz DCO2 saw almost a sine
                 lfoAn.writeMuxSelect(0xD8);
-                lfoAn.writeDac12(uint8_t((1007 & 0x0F) << 4), uint8_t(1007 >> 4));
+                lfoAn.writeDac12(uint8_t((1551 & 0x0F) << 4), uint8_t(1551 >> 4));
                 lfoAn.writeShStrobe(true);
                 lfoAn.writeShStrobe(false);
                 // R - L removes the dry path. It is 0 when the anti-phase LFOs cross, 2 times per cycle.
@@ -494,7 +527,7 @@ int main(int argc, char** argv) {
 
         // Regression JX8P-004: the VCA follows the VCF. A closed VCA must not freeze VCF state.
         {
-            jx8p::JX8PAnalog masterGated, vcaGated;
+            jx8p::JX8PAnalog levelGated, vcaGated;
             auto setSh = [](jx8p::JX8PAnalog& a, uint8_t ch, uint16_t val12) {
                 a.writeMuxSelect(ch);
                 a.writeDac12(uint8_t((val12 & 0x0F) << 4), uint8_t(val12 >> 4));
@@ -502,29 +535,34 @@ int main(int argc, char** argv) {
                 a.writeShStrobe(false);
             };
             // Chorus Off, HPF 0, XMod Off. DCO2 Saw at 300 Hz into a 228 Hz VCF.
-            for (auto* a : { &masterGated, &vcaGated }) {
+            const std::array<jx8p::JX8PAnalog*, 2> pair{ &levelGated, &vcaGated };
+            std::for_each(pair.begin(), pair.end(), [&](jx8p::JX8PAnalog* a) {
                 setupAnalogVoice(*a, 48000.0, 3333, 3333, 0x42, 0x2D);
-                setSh(*a, 0xD8, 1500);
-            }
-            setSh(masterGated, 0xE6, 0);
+                setSh(*a, 0xD8, 1937);
+            });
+            setSh(levelGated, 0xE7, 4095);
             setSh(vcaGated, 0xE0, 0);
             float l = 0.0f, r = 0.0f, rL = 0.0f, rR = 0.0f;
-            for (int i = 0; i < 48000; ++i) {
-                masterGated.renderSample(l, r);
+            int warm = 0;
+            while (warm < 48000) {
+                levelGated.renderSample(l, r);
                 vcaGated.renderSample(rL, rR);
+                ++warm;
             }
-            setSh(masterGated, 0xE6, 4095);
+            setSh(levelGated, 0xE7, 0);
             setSh(vcaGated, 0xE0, 4095);
             float maxDiff = 0.0f, peak = 0.0f;
-            for (int i = 0; i < 480; ++i) {
-                masterGated.renderSample(l, r);
+            int checkIdx = 0;
+            while (checkIdx < 480) {
+                levelGated.renderSample(l, r);
                 vcaGated.renderSample(rL, rR);
                 maxDiff = std::max(maxDiff, std::abs(l - rL));
                 peak = std::max(peak, std::abs(l));
+                ++checkIdx;
             }
             std::printf("  VCA reopen after 1 s closed: peak=%.4f maxDiff=%.6f\n", peak, maxDiff);
             check(peak > 0.01f && maxDiff < 1.0e-5f,
-                  "Closed VCA keeps the VCF running (onset matches master-gated reference)");
+                  "Closed VCA keeps the VCF running (onset matches level-gated reference)");
 
             // Regression JX8P-005: IC50/IC58 HPF filters the voice sum after the VCAs (Service Manual p. 28).
             // After the master ramp settles, HPF 3 output must match HPF 2 output through H3(z) / H2(z).

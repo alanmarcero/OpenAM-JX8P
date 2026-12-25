@@ -405,6 +405,38 @@ int main() {
               "ENV-2 attack and release times match the v2.1 firmware within 25%");
     }
 
+    // 16) Standalone VCF DAC matches CPU B: FREQ 54 (internal 70) writes DAC 2240 at KEY 0, and KEY 83 (internal 107) adds ~320 codes/octave above C2
+    {
+        auto tone = JX8PSysex::makeInitTone();
+        tone[34] = 70;
+        tone[36] = 0;
+        tone[37] = 0;
+        tone[38] = 0;
+        JX8PStandaloneEngine e;
+        e.setSampleRate(48000.0);
+        e.loadTone59(tone, 2, 0);
+        e.noteOn(69, 100);
+        std::vector<float> wl(512), wr(512);
+        e.processAudio(wl.data(), wr.data(), 512, 1.0f);
+        const uint16_t dacFreq54 = e.analog().getShChannel(0xD8);
+
+        tone[38] = 107;
+        e.reset();
+        e.loadTone59(tone, 2, 0);
+        e.noteOn(36, 100);
+        e.processAudio(wl.data(), wr.data(), 512, 1.0f);
+        const uint16_t dacC2 = e.analog().getShChannel(0xD8);
+        e.reset();
+        e.loadTone59(tone, 2, 0);
+        e.noteOn(48, 100);
+        e.processAudio(wl.data(), wr.data(), 512, 1.0f);
+        const uint16_t dacC3 = e.analog().getShChannel(0xD8);
+        std::printf("  Standalone VCF DAC: FREQ 54=%u, KEY 83 C2=%u C3=%u (delta=%d)\n",
+                    dacFreq54, dacC2, dacC3, int(dacC3) - int(dacC2));
+        check(dacFreq54 == 2240 && dacC2 == 2240 && std::abs(int(dacC3) - int(dacC2) - 320) <= 2,
+              "Standalone VCF DAC matches CPU B FREQ 54 = 2240 and 320 codes/octave key follow from C2");
+    }
+
     std::printf("=== test_jx8p_standalone: %s (%d failures) ===\n", gFails == 0 ? "PASS" : "FAIL", gFails);
     return gFails == 0 ? 0 : 1;
 }
