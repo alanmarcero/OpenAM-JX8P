@@ -60,7 +60,7 @@ Auto-discovered search paths:
 |---|---|
 | Dual-CPU Core (`BYOR`) | `HD6303R` @ 1.0 MHz (`src/hw/HD6303R.{h,cpp}`) + `Intel 8031` @ 12.0 MHz (`src/hw/Intel8031.{h,cpp}`), lock-free fixed ring buffers, `uPD7001` ADC, `FIP16A5` VFD, bit-banged PG-800 serial |
 | Standalone Voice Engine | `JX8PStandaloneEngine` (`src/hw/JX8PStandaloneEngine.{h,cpp}`): all 6 Key Assign modes, dual ADSR with Manual p. 14 Key Follow (`1/2/3`), Velocity Dynamics (`OFF/1/2/3`), mutually-exclusive Aftertouch, driving real `JX8PAnalog` registers |
-| 6-Voice Analog Silicon | `JX8PAnalog` (`src/hw/JX8PAnalog.{h,cpp}`): 12 PolyBLEP DCOs + LFSR noise, `SYNC 1`, `SYNC 2` (`SYNC 1 + XMOD`), `XMOD`, 4-step RC HPF (`72.1 / 225.8 / 720.5 Hz`), 4-pole ZDF `IR3R05` OTA VCF/VCA, stereo `MN3009` + `MN3101` BBD Chorus (`OFF / I / II`) |
+| 6-Voice Analog Silicon | `JX8PAnalog` (`src/hw/JX8PAnalog.{h,cpp}`): 12 PolyBLEP DCOs + LFSR noise, `SYNC 1`, `SYNC 2` (`SYNC 1 + XMOD`), `XMOD`, 4-step IC50/IC58 HPF (`Y0` bass-boost shelf + `72.1 / 225.8 / 720.5 Hz`), 4-pole ZDF `IR3R05` OTA VCF/VCA, stereo `MN3009` + `MN3101` BBD Chorus (`OFF / I / II`) |
 | SysEx Codec | `JX8PSysex` (`src/hw/JX8PSysex.{h,cpp}`): multi-frame Level 1 APR (`67 B`), PGR (`11 B`), 32-patch Bank (`2,496 B`), Level 2 APR/IPR, and `.mid` SMF extraction |
 
 See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) and [`docs/SYSEX.md`](docs/SYSEX.md) for hardware maps and SysEx details.

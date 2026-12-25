@@ -3,6 +3,7 @@
 #include "hw/JX8PStandaloneEngine.h"
 #include <algorithm>
 #include <cmath>
+#include <complex>
 #include <cstdio>
 #include <fstream>
 #include <string>
@@ -526,55 +527,106 @@ int main(int argc, char** argv) {
                   "Closed VCA keeps the VCF running (onset matches master-gated reference)");
 
             // Regression JX8P-005: IC50/IC58 HPF filters the voice sum after the VCAs (Service Manual p. 28).
-            // After the master ramp settles, HPF 3 output must match HPF 0 output through a 720.5 Hz RC HPF.
+            // After the master ramp settles, HPF 3 output must match HPF 2 output through H3(z) / H2(z).
             jx8p::JX8PAnalog hpfOn, hpfOff;
             setupAnalogVoice(hpfOn, 48000.0, 3333, 3333, 0x72, 0x2D);
-            setupAnalogVoice(hpfOff, 48000.0, 3333, 3333, 0x42, 0x2D);
+            setupAnalogVoice(hpfOff, 48000.0, 3333, 3333, 0x62, 0x2D);
+            const float alpha2 = float(std::exp(-2.0 * 3.14159265358979323846 * 225.8 / 48000.0));
             const float alpha = float(std::exp(-2.0 * 3.14159265358979323846 * 720.5 / 48000.0));
             float prevIn = 0.0f, prevOut = 0.0f, hpfDiff = 0.0f, hpfPeak = 0.0f;
-            for (int i = 0; i < 9600; ++i) {
+            int i = 0;
+            while (i < 9600) {
                 hpfOn.renderSample(l, r);
                 hpfOff.renderSample(rL, rR);
-                const float ref = alpha * prevOut + 0.5f * (1.0f + alpha) * (rL - prevIn);
+                const float ref = alpha * prevOut + (1.0f + alpha) / (1.0f + alpha2) * (rL - alpha2 * prevIn);
                 prevIn = rL;
                 prevOut = ref;
-                if (i < 4800) continue;
-                hpfDiff = std::max(hpfDiff, std::abs(l - ref));
-                hpfPeak = std::max(hpfPeak, std::abs(l));
+                if (i >= 4800) {
+                    hpfDiff = std::max(hpfDiff, std::abs(l - ref));
+                    hpfPeak = std::max(hpfPeak, std::abs(l));
+                }
+                ++i;
             }
-            std::printf("  HPF 3 vs HPF 0 + RC HPF: peak=%.4f maxDiff=%.6f\n", hpfPeak, hpfDiff);
+            std::printf("  HPF 3 vs HPF 2 + H3/H2: peak=%.4f maxDiff=%.6f\n", hpfPeak, hpfDiff);
             check(hpfPeak > 0.05f && hpfDiff < 1.0e-5f, "HPF acts on the summed voice output after the VCAs");
 
             // Regression JX8P-006: R83 = R85 = R87 = 47k, so the HPF passband gain is 1.
-            // HPF 2/3 response must match s / (s + wc) within 0.05 dB.
+            // HPF 2/3 response, relative to HPF 0, must match s / (s + wc) / T0(s) within 0.05 dB.
+            auto shelfDb = [](double f) {
+                const std::complex<double> s(0.0, 2.0 * 3.14159265358979323846 * f);
+                const auto h1 = (1.0 + s * 2.209e-3) / (1.0 + s * 2.679e-3);
+                return 20.0 * std::log10(std::abs(1.0 + 0.47 * h1 * (1.0 + (100.0 / 47.0) / (1.0 + s * 2.2e-3))));
+            };
             float worstDb = 0.0f;
-            for (double sr : { 48000.0, 96000.0 }) {
-                for (uint8_t portB : { uint8_t(0x62), uint8_t(0x72) }) {
+            const std::array<double, 2> srs{ 48000.0, 96000.0 };
+            const std::array<uint8_t, 2> portBs{ 0x62, 0x72 };
+            const std::array<int, 4> harms{ 1, 3, 10, 30 };
+            std::for_each(srs.begin(), srs.end(), [&](double sr) {
+                std::for_each(portBs.begin(), portBs.end(), [&](uint8_t portB) {
                     const double fc = (portB == 0x62) ? 225.7 : 720.5;
                     setupAnalogVoice(hpfOn, sr, 3100, 3100, portB, 0x2D);
                     setupAnalogVoice(hpfOff, sr, 3100, 3100, 0x42, 0x2D);
-                    // Timer count 125 swallows 1 in 125 pulses: 1 MHz * 124/125 / 3100 = 320 Hz
                     hpfOn.write8155(4, 125);
                     hpfOff.write8155(4, 125);
                     std::vector<float> on(9600), off(9600);
-                    for (int i = 0; i < 9600; ++i) {
+                    int s = 0;
+                    while (s < 9600) {
                         hpfOn.renderSample(l, r);
                         hpfOff.renderSample(rL, rR);
+                        ++s;
                     }
-                    for (int i = 0; i < 9600; ++i) {
-                        hpfOn.renderSample(on[size_t(i)], r);
-                        hpfOff.renderSample(off[size_t(i)], rR);
+                    s = 0;
+                    while (s < 9600) {
+                        hpfOn.renderSample(on[size_t(s)], r);
+                        hpfOff.renderSample(off[size_t(s)], rR);
+                        ++s;
                     }
-                    for (int k : { 1, 3, 10, 30 }) {
+                    std::for_each(harms.begin(), harms.end(), [&](int k) {
                         const double f = 320.0 * k;
                         const double gotDb = 20.0 * std::log10(dftMag(on, f, sr) / dftMag(off, f, sr));
-                        const double wantDb = -10.0 * std::log10(1.0 + (fc / f) * (fc / f));
+                        const double wantDb = -10.0 * std::log10(1.0 + (fc / f) * (fc / f)) - shelfDb(f);
                         worstDb = std::max(worstDb, float(std::abs(gotDb - wantDb)));
-                    }
-                }
-            }
+                    });
+                });
+            });
             std::printf("  HPF 2/3 vs s/(s+wc): worst error=%.3f dB\n", worstDb);
             check(worstDb < 0.05f, "HPF 2/3 passband matches s/(s+wc) within 0.05 dB");
+
+            // Regression JX8P-007: HPF 0 is the Y0 bass-boost shelf (R77/R79/R86/C111/C115 + IC58a).
+            // Measure HPF 0 against HPF 3, then remove the 720.5 Hz HPF response. DCO2 is a 10 Hz saw.
+            float worstShelfDb = 0.0f;
+            const std::array<double, 5> shelfFreqs{ 10.0, 70.0, 230.0, 1000.0, 5000.0 };
+            std::for_each(srs.begin(), srs.end(), [&](double sr) {
+                setupAnalogVoice(hpfOn, sr, 50000, 50000, 0x42, 0x2D);
+                setupAnalogVoice(hpfOff, sr, 50000, 50000, 0x72, 0x2D);
+                hpfOn.write8155(1, 0x00);
+                hpfOff.write8155(1, 0x00);
+                hpfOn.write8155(4, 0);
+                hpfOn.write8155(5, 0);
+                hpfOff.write8155(4, 0);
+                hpfOff.write8155(5, 0);
+                const size_t len = size_t(sr);
+                std::vector<float> on(len), off(len);
+                size_t idx = 0;
+                while (idx < len / 2) {
+                    hpfOn.renderSample(l, r);
+                    hpfOff.renderSample(rL, rR);
+                    ++idx;
+                }
+                idx = 0;
+                while (idx < len) {
+                    hpfOn.renderSample(on[idx], r);
+                    hpfOff.renderSample(off[idx], rR);
+                    ++idx;
+                }
+                std::for_each(shelfFreqs.begin(), shelfFreqs.end(), [&](double f) {
+                    const double hpf3Db = -10.0 * std::log10(1.0 + (720.5 / f) * (720.5 / f));
+                    const double gotDb = 20.0 * std::log10(dftMag(on, f, sr) / dftMag(off, f, sr)) + hpf3Db;
+                    worstShelfDb = std::max(worstShelfDb, float(std::abs(gotDb - shelfDb(f))));
+                });
+            });
+            std::printf("  HPF 0 vs Y0 shelf |T0|: worst error=%.3f dB\n", worstShelfDb);
+            check(worstShelfDb < 0.1f, "HPF 0 matches the Y0 bass-boost shelf within 0.1 dB");
         }
 
         // Regression JX8P-002: BBD chorus pre/post 4-pole LPF, dry-path independence, SR sweep, reset

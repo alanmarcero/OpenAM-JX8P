@@ -179,6 +179,9 @@ private:
 
     // IC50/IC58 1-pole RC HPF state on the summed voice output
     float hpfPrevIn_ = 0.0f, hpfPrevOut_ = 0.0f;
+    // HPF step 0 Y0 shelf: two 1-pole bilinear sections and their states
+    float shelfB0_ = 1.0f, shelfB1_ = 0.0f, shelfA1_ = 0.0f, shelfLpB_ = 0.0f, shelfLpA1_ = 0.0f;
+    float shelfZ_ = 0.0f, shelfLpZ_ = 0.0f;
 
     // Output DC blocker
     float dcInL_ = 0.0f, dcOutL_ = 0.0f;
