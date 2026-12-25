@@ -553,7 +553,9 @@ void JX8PAnalog::renderSample(float& outL, float& outR) {
         const double fos = sampleRate_ * double(os);
         if (vs.vcfSm != vs.cachedVcfSm) {
             vs.cachedVcfSm = vs.vcfSm;
-            double fc = 18.0 * fastExp2(10.0 * double(vs.vcfSm)) * double(vs.cutoffTrim);
+            // 320 codes per octave: the firmware adds 320 per octave at VCF KEY 83 (= 100%, owner's manual p. 17).
+            // The Service Manual p. 10 test tone calibrates FREQ 54 (2240) to A4.
+            double fc = 440.0 * fastExp2((4095.0 * double(vs.vcfSm) - 2240.0) / 320.0) * double(vs.cutoffTrim);
             fc = std::clamp(fc, 16.0, fos * 0.44);
             const float g = float(fastTan(kPi * fc / fos));
             vs.cachedG = g / (1.0f + g);
