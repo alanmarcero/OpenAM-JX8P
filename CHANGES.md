@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.0.3 - 2026-12-25
+
+- HPF step 0 models the IC50/IC58 Y0 bass-boost shelf with post-HPF treble unity trim instead of a flat bypass.
+- The VCF cutoff control law uses 320 DAC codes per octave anchored at FREQ 54 (DAC 2240 = 440 Hz) in both ROM mode and Standalone Silicon mode, and Standalone Silicon VCF key follow matches the v2.1 CPU B law anchored at C2.
+
 ## 2.0.2 - 2026-12-24
 
 - In Standalone Silicon mode (no ROMs), the ENV-1 and ENV-2 times follow the v2.1 firmware, with a time constant from 10.6 ms at 0 to 23.2 s at 127. They ran 6 to 9 times fast: release 127 fell 20 dB in 6.4 s against 57 s on the firmware, and attack 96 reached 90% in 0.62 s against 4.64 s.
