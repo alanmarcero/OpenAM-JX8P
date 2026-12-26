@@ -22,6 +22,7 @@ constexpr std::array<QwertyKeyBinding, 25> kQwertyMap = {{
 }};
 
 bool isTextEditorFocused() {
+    if (juce::Component::getCurrentlyModalComponent() != nullptr) return true;
     auto* focused = juce::Component::getCurrentlyFocusedComponent();
     return dynamic_cast<juce::TextEditor*>(focused) != nullptr;
 }
@@ -408,7 +409,7 @@ void OpenJX8PEditor::syncQwertyKeys(const std::function<bool(int)>& isKeyDownFn,
     const bool allowed = forceEnable
         || proc_.getExtendedSettings().qwertyCaptureEnabled
         || proc_.wrapperType == juce::AudioProcessor::wrapperType_Standalone;
-    if (!allowed || isTextEditorFocused()) {
+    if (!allowed || isTextEditorFocused() || isBrowserOverlayOpen() || isSettingsOverlayOpen()) {
         for (int n = 0; n < 128; ++n) {
             if (!qwertyHeldNotes_[size_t(n)]) continue;
             qwertyHeldNotes_[size_t(n)] = false;
@@ -441,7 +442,13 @@ void OpenJX8PEditor::focusLost(FocusChangeType) {
 }
 
 bool OpenJX8PEditor::keyPressed(const juce::KeyPress& key) {
+    if (juce::Component::getCurrentlyModalComponent() != nullptr) return false;
     if (key == juce::KeyPress::escapeKey) {
+        ++auditionGen_;
+        if (auditionActive_) {
+            auditionActive_ = false;
+            proc_.triggerAuditionChord(false);
+        }
         releaseAllPerformanceInputs();
         proc_.allNotesOff();
         if (isSettingsOverlayOpen()) toggleSettingsOverlay(false);
@@ -449,6 +456,7 @@ bool OpenJX8PEditor::keyPressed(const juce::KeyPress& key) {
         return true;
     }
     if (key.getModifiers().isCommandDown() && !isTextEditorFocused()
+        && !isBrowserOverlayOpen() && !isSettingsOverlayOpen()
         && (key.getKeyCode() == 'Z' || key.getKeyCode() == 'z')) {
         if (key.getModifiers().isShiftDown()) {
             proc_.performRedo();
@@ -1056,7 +1064,8 @@ void OpenJX8PEditor::stageMouseDown(const juce::MouseEvent& e) {
     }
 }
 
-void OpenJX8PEditor::stageMouseUp(const juce::MouseEvent&) {
+void OpenJX8PEditor::stageMouseUp(const juce::MouseEvent& e) {
+    if (e.mods.isRightButtonDown() && !e.mods.isLeftButtonDown()) return;
     if (pressedPadIdx_ < 0 || size_t(pressedPadIdx_) >= pads_.size()) return;
     const int idx = pressedPadIdx_;
     pressedPadIdx_ = -1;
@@ -1240,6 +1249,12 @@ void OpenJX8PEditor::filesDropped(const juce::StringArray& files, int, int) {
 
 void OpenJX8PEditor::toggleBrowserOverlay(bool show) {
     if (!show) {
+        ++auditionGen_;
+        if (auditionActive_) {
+            auditionActive_ = false;
+            proc_.triggerAuditionChord(false);
+        }
+        releaseAllPerformanceInputs();
         if (patchBrowser_ != nullptr) patchBrowser_->setVisible(false);
         return;
     }
@@ -1297,8 +1312,16 @@ void OpenJX8PEditor::toggleBrowserOverlay(bool show) {
             proc_.rebuildPatchManagerBanks();
             populateBankSelector();
         };
+        cb.onStopAudition = [this]() {
+            ++auditionGen_;
+            if (auditionActive_) {
+                auditionActive_ = false;
+                proc_.triggerAuditionChord(false);
+            }
+            releaseAllPerformanceInputs();
+        };
         cb.onClose = [this]() {
-            if (patchBrowser_ != nullptr) patchBrowser_->setVisible(false);
+            toggleBrowserOverlay(false);
         };
 
         patchBrowser_ = std::make_unique<suite::PatchBrowserComponent>(proc_.patchManager(), std::move(cb));

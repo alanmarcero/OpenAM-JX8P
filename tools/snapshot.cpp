@@ -895,9 +895,26 @@ int runComprehensiveTests() {
 
                 kb.mouseDown(makeEvent(kb, c4Rect.getCentre(), juce::ModifierKeys::leftButtonModifier));
                 const bool heldOnDown = (kb.heldMouseNote() == 60);
+                kb.mouseUp(makeEvent(kb, c4Rect.getCentre(), juce::ModifierKeys::rightButtonModifier));
+                const bool heldAfterRightUp = (kb.heldMouseNote() == 60);
                 kb.mouseDrag(makeEvent(kb, { -20.0f, -20.0f }, juce::ModifierKeys::leftButtonModifier));
-                check(heldOnDown && kb.heldMouseNote() < 0,
-                      "Off-keybed mouse drag glissando cleanly releases held note");
+                check(heldOnDown && heldAfterRightUp && kb.heldMouseNote() < 0,
+                      "Off-keybed mouse drag glissando cleanly releases held note and right-button mouseUp keeps left hold");
+
+                auto* volCtrl = ed->leftCheekControls().front();
+                if (auto* mvP = proc.apvts.getParameter("master_volume")) {
+                    mvP->setValueNotifyingHost(mvP->getDefaultValue());
+                    const float defRaw = mvP->convertFrom0to1(mvP->getDefaultValue());
+                    proc.midiCc().assignCc("master_volume", 89);
+                    proc.midiCc().applyCc(89, 127);
+                    const bool overrode = std::abs(proc.midiCc().valueFor("master_volume") - defRaw) > 0.1f;
+                    volCtrl->setNormValueFromHost(mvP->getDefaultValue());
+                    const auto vc = volCtrl->getLocalBounds().getCentre().toFloat();
+                    volCtrl->mouseDoubleClick(makeEvent(*volCtrl, vc, juce::ModifierKeys::leftButtonModifier));
+                    check(overrode && std::abs(proc.midiCc().valueFor("master_volume") - defRaw) < 0.01f,
+                          "Wave 2: Double-click clears active MIDI CC override even when host param equals default");
+                    proc.midiCc().assignCc("master_volume", -1);
+                }
 
                 // QWERTY syncQwertyKeys seam: 'Q' -> MIDI 60 + audio > 0.01f; Cmd+C triggers zero notes;
                 // releasing 'Q' while Cmd is held still releases MIDI 60!
