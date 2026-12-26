@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.0.4
+- Connected the `Show Tooltips` setting dynamically to the editor tooltip window and improved `75%` zoom parameter-table legibility.
+- Direct value entry pre-fills and parses formatted parameter text, popup menus anchor to their target controls, and resetting to default clears active MIDI CC overrides.
+- Guarded buttons against right-click and Alt-click activation, blocked QWERTY capture during text entry and overlays, and released off-keybed drags cleanly.
+
 ## 2.0.3 - 2026-12-25
 
 - HPF step 0 models the IC50/IC58 Y0 bass-boost shelf with post-HPF treble unity trim instead of a flat bypass.
