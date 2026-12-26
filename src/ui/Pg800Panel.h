@@ -62,20 +62,23 @@ private:
     public:
         explicit SafeHardwareButton(const juce::String& text) : juce::TextButton(text) {}
         void mouseDown(const juce::MouseEvent& e) override {
-            if (isMenuTrigger(e)) return;
+            menuGesture_ = isMenuTrigger(e);
+            if (menuGesture_) return;
             juce::TextButton::mouseDown(e);
         }
         void mouseDrag(const juce::MouseEvent& e) override {
-            if (isMenuTrigger(e)) return;
+            if (menuGesture_ || isMenuTrigger(e)) return;
             juce::TextButton::mouseDrag(e);
         }
         void mouseUp(const juce::MouseEvent& e) override {
-            if (isMenuTrigger(e)) {
+            if (menuGesture_ || isMenuTrigger(e)) {
+                menuGesture_ = false;
                 setState(juce::Button::buttonNormal);
                 return;
             }
             juce::TextButton::mouseUp(e);
         }
+        bool menuGesture_ = false;
     };
 
     SafeHardwareButton manualBtn_{ "MANUAL" };

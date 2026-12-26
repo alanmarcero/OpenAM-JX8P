@@ -110,20 +110,23 @@ private:
         Chevron chevron = Chevron::None;
 
         void mouseDown(const juce::MouseEvent& e) override {
-            if (jx8p_ui::isMenuTrigger(e)) return;
+            menuGesture_ = jx8p_ui::isMenuTrigger(e);
+            if (menuGesture_) return;
             juce::TextButton::mouseDown(e);
         }
         void mouseDrag(const juce::MouseEvent& e) override {
-            if (jx8p_ui::isMenuTrigger(e)) return;
+            if (menuGesture_ || jx8p_ui::isMenuTrigger(e)) return;
             juce::TextButton::mouseDrag(e);
         }
         void mouseUp(const juce::MouseEvent& e) override {
-            if (jx8p_ui::isMenuTrigger(e)) {
+            if (menuGesture_ || jx8p_ui::isMenuTrigger(e)) {
+                menuGesture_ = false;
                 setState(juce::Button::buttonNormal);
                 return;
             }
             juce::TextButton::mouseUp(e);
         }
+        bool menuGesture_ = false;
         void mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& w) override {
             if (onWheel && w.deltaY != 0.0f) {
                 onWheel(w);
@@ -158,7 +161,8 @@ private:
     };
 
     // Scaled 1440 x (700|1240) hardware stage component holding all faceplate and PG-800 children.
-    class Stage final : public juce::Component {
+    class Stage final : public juce::Component,
+                        public juce::SettableTooltipClient {
     public:
         explicit Stage(OpenJX8PEditor& owner) : owner_(owner) { setOpaque(true); }
         void paint(juce::Graphics& g) override { owner_.paintStage(g); }
@@ -175,6 +179,7 @@ private:
     void buildEditMapGeometry();
     void rebuildStaticBgIfNeeded(double scaleFactor);
     void paintStage(juce::Graphics& g);
+    void paintFaceplateSilkscreen(juce::Graphics& g) const;
     void paintTopBar(juce::Graphics& g) const;
     void paintDynamicMembrane(juce::Graphics& g) const;
     void stageMouseDown(const juce::MouseEvent& e);
@@ -196,7 +201,7 @@ private:
     OpenJX8PProcessor& proc_;
     jx8p_ui::JX8PLook look_;
     Stage stage_{ *this };
-    juce::TooltipWindow tooltipWindow_{ this, 500 };
+    std::unique_ptr<juce::TooltipWindow> tooltipWindow_;
 
     // Unified 34 px top studio utility bar controls
     juce::ComboBox bankBox_;

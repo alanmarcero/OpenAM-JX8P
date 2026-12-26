@@ -85,18 +85,28 @@ juce::String OpenJX8PProcessor::pg800ParamIdFor(uint8_t paramIndex) {
 juce::AudioProcessorValueTreeState::ParameterLayout OpenJX8PProcessor::createParameterLayout() {
     juce::AudioProcessorValueTreeState::ParameterLayout layout;
     auto pctFmt = [](float v, int) { return juce::String(juce::roundToInt(v * 100.0f)) + "%"; };
+    auto pctParse100 = [](const juce::String& s) {
+        return std::clamp(s.trim().trimCharactersAtEnd(" %").getFloatValue() * 0.01f, 0.0f, 1.0f);
+    };
+    auto pctParse150 = [](const juce::String& s) {
+        return std::clamp(s.trim().trimCharactersAtEnd(" %").getFloatValue() * 0.01f, 0.0f, 1.5f);
+    };
 
     auto perf = std::make_unique<juce::AudioProcessorParameterGroup>("perf", "Master & Performance", "|");
     perf->addChild(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID{ "master_volume", 1 }, "Master Volume",
         juce::NormalisableRange<float>(0.0f, 1.5f, 0.01f), 1.0f,
-        juce::AudioParameterFloatAttributes().withStringFromValueFunction(pctFmt)));
+        juce::AudioParameterFloatAttributes()
+            .withStringFromValueFunction(pctFmt)
+            .withValueFromStringFunction(pctParse150)));
     perf->addChild(std::make_unique<juce::AudioParameterBool>(
         juce::ParameterID{ "turbo_midi", 1 }, "Low-Latency Serial", true));
     perf->addChild(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID{ "porta_time", 1 }, "Portamento Time",
         juce::NormalisableRange<float>(0.0f, 1.0f, 0.004f), 0.0f,
-        juce::AudioParameterFloatAttributes().withStringFromValueFunction(pctFmt)));
+        juce::AudioParameterFloatAttributes()
+            .withStringFromValueFunction(pctFmt)
+            .withValueFromStringFunction(pctParse100)));
     perf->addChild(std::make_unique<juce::AudioParameterBool>(
         juce::ParameterID{ "porta_on", 1 }, "Portamento Switch", false));
     perf->addChild(std::make_unique<juce::AudioParameterChoice>(
@@ -105,11 +115,15 @@ juce::AudioProcessorValueTreeState::ParameterLayout OpenJX8PProcessor::createPar
     perf->addChild(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID{ "edit_slider", 1 }, "Edit Slider",
         juce::NormalisableRange<float>(0.0f, 1.0f, 0.004f), 0.5f,
-        juce::AudioParameterFloatAttributes().withStringFromValueFunction(pctFmt)));
+        juce::AudioParameterFloatAttributes()
+            .withStringFromValueFunction(pctFmt)
+            .withValueFromStringFunction(pctParse100)));
     perf->addChild(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID{ "aftertouch", 1 }, "Aftertouch Depth",
         juce::NormalisableRange<float>(0.0f, 1.0f, 0.005f), 0.0f,
-        juce::AudioParameterFloatAttributes().withStringFromValueFunction(pctFmt)));
+        juce::AudioParameterFloatAttributes()
+            .withStringFromValueFunction(pctFmt)
+            .withValueFromStringFunction(pctParse100)));
     perf->addChild(std::make_unique<juce::AudioParameterChoice>(
         juce::ParameterID{ "key_assign_mode", 1 }, "Key Assign Mode",
         juce::StringArray{ "POLY 1", "UNISON 1", "SOLO 1", "POLY 2", "UNISON 2", "SOLO 2" }, 0));
@@ -125,19 +139,62 @@ juce::AudioProcessorValueTreeState::ParameterLayout OpenJX8PProcessor::createPar
     perf->addChild(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID{ "master_tune", 1 }, "Master Tune",
         tuneRange, 440.0f,
-        juce::AudioParameterFloatAttributes().withStringFromValueFunction([](float v, int) {
-            return juce::String(v, 1) + " Hz";
-        })));
+        juce::AudioParameterFloatAttributes()
+            .withStringFromValueFunction([](float v, int) {
+                return juce::String(v, 1) + " Hz";
+            })
+            .withValueFromStringFunction([](const juce::String& s) {
+                return std::clamp(s.trim().trimCharactersAtEnd(" Hzhz").getFloatValue(), 436.0f, 448.0f);
+            })));
     layout.add(std::move(perf));
 
-    // All 44 active JX-8P / PG-800 Tone parameters with authentic Manual formatting.
+    // All 44 active JX-8P / PG-800 Tone parameters with authentic Manual formatting and round-trip parsing.
     auto pgGroup = std::make_unique<juce::AudioProcessorParameterGroup>("pg800", "PG-800 Programmer", "|");
     for (const auto& sp : jx8p::toneParamSpecs()) {
         pgGroup->addChild(std::make_unique<juce::AudioParameterInt>(
             juce::ParameterID{ sp.apvtsId, 1 }, sp.fullName, 0, 127, sp.defaultVal7,
-            juce::AudioParameterIntAttributes().withStringFromValueFunction([sp](int v, int) {
-                return juce::String(jx8p::formatToneParamValue(sp, v));
-            })));
+            juce::AudioParameterIntAttributes()
+                .withStringFromValueFunction([sp](int v, int) {
+                    return juce::String(jx8p::formatToneParamValue(sp, v));
+                })
+                .withValueFromStringFunction([sp](const juce::String& s) {
+                    const auto t = s.trim();
+                    if (sp.numSteps >= 2) {
+                        for (int st = 0; st < sp.numSteps; ++st) {
+                            if (t.equalsIgnoreCase(sp.stepLabels[size_t(st)]))
+                                return int(jx8p::encodeDiscreteStep(sp, st));
+                        }
+                        return std::clamp(t.getIntValue(), 0, 127);
+                    }
+                    int firstMatch = -1;
+                    int lastMatch = -1;
+                    for (int v = 0; v <= 127; ++v) {
+                        if (juce::String(jx8p::formatToneParamValue(sp, v)).equalsIgnoreCase(t)) {
+                            if (firstMatch < 0) firstMatch = v;
+                            lastMatch = v;
+                        }
+                    }
+                    if (firstMatch >= 0) {
+                        if (firstMatch == 0) return 0;
+                        if (lastMatch == 127) return 127;
+                        return (firstMatch + lastMatch + 1) / 2;
+                    }
+                    const int n = t.getIntValue();
+                    if (sp.paramIndex == 2 || sp.paramIndex == 8) {
+                        const int semi = std::clamp(n, -12, 12);
+                        return std::clamp(int(std::lround(((double(semi) + 12.0) / 24.0) * 127.0)), 0, 127);
+                    }
+                    if (sp.paramIndex == 9) {
+                        const int cents = std::clamp(n, -50, 50);
+                        return std::clamp(int(std::lround(((double(cents) + 50.0) / 100.0) * 127.0)), 0, 127);
+                    }
+                    const int disp = std::clamp(n, 0, 99);
+                    for (int v = 0; v <= 127; ++v) {
+                        if (((v * 100) >> 7) == disp)
+                            return v;
+                    }
+                    return 127;
+                })));
     }
     layout.add(std::move(pgGroup));
     layout.add(suite::createAnalogUnisonParamGroup());

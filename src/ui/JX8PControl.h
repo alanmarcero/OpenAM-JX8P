@@ -13,7 +13,8 @@ namespace jx8p_ui {
 // and all 44 parametric PG-800 sliders, detented switches, and fluted rotary knobs.
 // Guarantees 1:1 beginChangeGesture/endChangeGesture pairing, incremental Shift-fine
 // drag without jump, boundary-safe scroll wheel, and non-mutating Right/Alt-click menus.
-class JX8PControl : public juce::Component {
+class JX8PControl : public juce::Component,
+                    public juce::SettableTooltipClient {
 public:
     enum class Style : uint8_t {
         Slider = 0,
@@ -39,6 +40,7 @@ public:
           stepLabels_(stepLabels) {
         setRepaintsOnMouseActivity(false);
         setTitle(label_);
+        setTooltip(label_ + " — Double-click to reset; right-click or Alt-click for Lock / CC / Value");
     }
 
     ~JX8PControl() override {

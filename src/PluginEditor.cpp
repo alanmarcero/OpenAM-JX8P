@@ -26,6 +26,36 @@ bool isTextEditorFocused() {
     return dynamic_cast<juce::TextEditor*>(focused) != nullptr;
 }
 
+juce::String tooltipForMembranePad(jx8p::JX8PBoard::Button b) {
+    using B = jx8p::JX8PBoard::Button;
+    const int idx = static_cast<int>(b);
+    if (idx >= 0 && idx < 32)
+        return "Tone " + juce::String(idx + 1) + " — Select patch 1..32 (or enter parameter digits / characters in Edit mode)";
+    switch (b) {
+        case B::Write:        return "Write Tone — Store edited tone into Internal Memory (I01-I32) or M-16C Cartridge";
+        case B::Load:         return "Copy Cartridge -> Memory — Load M-16C Cartridge bank into Internal Memory";
+        case B::Save:         return "Copy Memory -> Cartridge — Save Internal Memory bank into M-16C Cartridge";
+        case B::MasterTune:   return "Master Tune — Adjust reference pitch via EDIT slider";
+        case B::Midi:         return "MIDI Configuration — Select MIDI function code (11..26)";
+        case B::Name:         return "Tone Name — Edit the 10-character tone name";
+        case B::Edit:         return "Parameter Edit — Enter 2-digit parameter number (11..95) and adjust via EDIT slider";
+        case B::Poly:         return "Key Mode: Poly (6-Voice Polyphonic; press again for Poly 2)";
+        case B::Unison:       return "Key Mode: Unison (Stacked Voices; press again for Unison 2)";
+        case B::Solo:         return "Key Mode: Solo (Monophonic; press again for Solo 2)";
+        case B::AtVibrato:    return "Aftertouch -> LFO Vibrato On / Off";
+        case B::AtBrilliance: return "Aftertouch -> VCF Filter Brilliance On / Off";
+        case B::AtVolume:     return "Aftertouch -> VCA Output Volume On / Off";
+        case B::Cartridge:    return "Cartridge Bank (C01-C32 M-16C Tones)";
+        case B::Internal:     return "Internal Memory Bank (I01-I32 Programmable Tones)";
+        case B::Preset:       return "Factory Preset Bank (P01-P32; press again for Preset B)";
+        case B::ChainEnter:   return "Patch Chain Enter (Space in Name mode)";
+        case B::ChainDown:    return "Patch Chain Step Back (<)";
+        case B::ChainUp:      return "Patch Chain Step Forward (>)";
+        default:              break;
+    }
+    return {};
+}
+
 } // namespace
 
 DroppedFilePlan classifyDroppedFiles(const juce::StringArray& paths) {
@@ -197,12 +227,15 @@ OpenJX8PEditor::OpenJX8PEditor(OpenJX8PProcessor& processor)
                                0.0f, 2, { "OFF", "ON", "", "" });
     portaOnSw_->onValueChanged = [this](const juce::String&, float norm) { proc_.setPortamentoOn(norm >= 0.5f); };
 
-    const bool scrollOn = proc_.getExtendedSettings().scrollWheelEnabled;
+    const auto initSettings = proc_.getExtendedSettings();
+    if (initSettings.tooltipsEnabled)
+        tooltipWindow_ = std::make_unique<juce::TooltipWindow>(this, 500);
+    const bool scrollOn = initSettings.scrollWheelEnabled;
     for (auto* c : cheekControls_) c->setScrollWheelEnabled(scrollOn);
 
     // ---- 4) Lower-Left JX-8P-Inspired Pitch/Mod Wheel Bay (+ Classic Bender Option) ----
-    wheelBay_.setClassicBenderMode(proc_.getExtendedSettings().useClassicBender);
-    wheelBay_.setScrollWheelEnabled(proc_.getExtendedSettings().scrollWheelEnabled);
+    wheelBay_.setClassicBenderMode(initSettings.useClassicBender);
+    wheelBay_.setScrollWheelEnabled(initSettings.scrollWheelEnabled);
     wheelBay_.onPitchChanged = [this](float bp) { proc_.setPitchBend(bp); };
     wheelBay_.onModWheelChanged = [this](float norm) { proc_.setModWheel(norm); };
     wheelBay_.onModTriggerChanged = [this](bool pushed) { proc_.setModTrigger(pushed); };
@@ -250,6 +283,9 @@ OpenJX8PEditor::OpenJX8PEditor(OpenJX8PProcessor& processor)
         unisonStrip_.setScrollWheelEnabled(proc_.getExtendedSettings().scrollWheelEnabled);
         unisonStrip_.fontProvider = [this](float h, bool mono) {
             return mono ? look_.monoMedium(h) : look_.condensedBold(h).withExtraKerningFactor(0.05f);
+        };
+        unisonStrip_.ccAssignmentProvider = [this](const juce::String& id) {
+            return proc_.midiCc().assignment(id);
         };
         unisonStrip_.onParamContextMenu = [this](const juce::String& id, juce::Component& anchor, const juce::MouseEvent&) {
             showParamMenu({ id }, anchor);
@@ -585,12 +621,12 @@ void OpenJX8PEditor::layoutStageChildren() {
     nextPatchBtn_.setBounds(494, 5, 24, 24);
     statusPillRect_ = { 526, 5, 126, 24 };
 
-    loadRomBtn_.setBounds(696, 5, 72, 24);
-    importSyxBtn_.setBounds(772, 5, 82, 24);
-    saveSyxBtn_.setBounds(858, 5, 70, 24);
-    abABtn_.setBounds(936, 5, 24, 24);
-    abBBtn_.setBounds(962, 5, 24, 24);
-    abCopyBtn_.setBounds(988, 5, 36, 24);
+    loadRomBtn_.setBounds(690, 5, 72, 24);
+    importSyxBtn_.setBounds(766, 5, 82, 24);
+    saveSyxBtn_.setBounds(852, 5, 70, 24);
+    abABtn_.setBounds(930, 5, 24, 24);
+    abBBtn_.setBounds(956, 5, 24, 24);
+    abCopyBtn_.setBounds(982, 5, 42, 24);
     undoBtn_.setBounds(1032, 5, 44, 24);
     redoBtn_.setBounds(1078, 5, 44, 24);
     pg800ToggleBtn_.setBounds(1130, 5, 86, 24);
@@ -686,9 +722,34 @@ void OpenJX8PEditor::rebuildStaticBgIfNeeded(double scaleFactor) {
     JX8PLook::drawVerticalSeam(g, 1392.0f, float(kTopBarH), float(kCollapsedH));
     JX8PLook::drawHorizontalSeam(g, 0.0f, 176.0f, 466.0f, true);
 
-    // ---- 2) Subtle Rear-Panel Jack Locator Legends Along Top Rim (sm_002) ----
-    g.setColour(Palette::kSilverInk.withAlpha(0.54f));
-    g.setFont(look_.condensedBold(8.0f).withExtraKerningFactor(0.08f));
+    // ---- 2) Top-Left OpenAM JX-8P Branding ----
+    JX8PLook::drawJx8pEmblem(g, { 200.0f, 64.0f, 286.0f, 120.0f }, look_);
+
+    // Subtle folded-metal horizon catch-light running horizontally across the sloped upper deck
+    juce::ColourGradient foldBand(juce::Colour(0x16fff8f0), 176.0f, 44.0f,
+                                  juce::Colour(0x00ffffff), 176.0f, 88.0f, false);
+    g.setGradientFill(foldBand);
+    g.fillRect(176.0f, 44.0f, 1216.0f, 44.0f);
+
+    // ---- 3) Single-Band Flat Tactile Membrane Fascia (#373A3F, y = 212..392) ----
+    const juce::Rectangle<float> mem(177.5f, 212.0f, 1213.0f, 180.0f);
+    juce::ColourGradient memGrad(Palette::kMembraneTop, mem.getX(), mem.getY(),
+                                 Palette::kMembraneBot, mem.getX(), mem.getBottom(), false);
+    g.setGradientFill(memGrad);
+    g.fillRect(mem);
+
+    // Authentic silver-white top & bottom membrane fascia hairlines
+    g.setColour(Palette::kMembraneRule);
+    g.fillRect(mem.getX(), mem.getY(), mem.getWidth(), 1.6f);
+    g.fillRect(mem.getX(), mem.getBottom() - 1.4f, mem.getWidth(), 1.4f);
+}
+
+void OpenJX8PEditor::paintFaceplateSilkscreen(juce::Graphics& g) const {
+    using namespace jx8p_ui;
+
+    // ---- 1) Rear-Panel Jack Locator Legends Along Top Rim (drawn crisp at device resolution) ----
+    g.setColour(Palette::kSilverInk.withAlpha(0.76f));
+    g.setFont(look_.condensedBold(8.5f).withExtraKerningFactor(0.07f));
     struct RearLegend { float x; const char* text; };
     static constexpr RearLegend kRear[] = {
         { 196.0f, "OUTPUT  STEREO / MONO" },
@@ -701,58 +762,38 @@ void OpenJX8PEditor::rebuildStaticBgIfNeeded(double scaleFactor) {
         { 1268.0f, "POWER" }
     };
     for (const auto& rl : kRear) {
-        g.drawText(rl.text, rl.x, float(kTopBarH) + 5.0f, 140.0f, 11.0f, juce::Justification::centredLeft, false);
-        g.fillRect(rl.x, float(kTopBarH) + 2.0f, 12.0f, 1.2f);
+        g.drawText(rl.text, juce::Rectangle<float>(rl.x, float(kTopBarH) + 5.0f, 144.0f, 11.5f),
+                   juce::Justification::centredLeft, false);
+        g.fillRect(rl.x, float(kTopBarH) + 2.0f, 12.0f, 1.3f);
     }
 
-    // ---- 3) Top-Left OpenAM JX-8P Branding ----
-    JX8PLook::drawJx8pEmblem(g, { 200.0f, 64.0f, 286.0f, 120.0f }, look_);
-
-    // Subtle folded-metal horizon catch-light running horizontally across the sloped upper deck
-    juce::ColourGradient foldBand(juce::Colour(0x16fff8f0), 176.0f, 44.0f,
-                                  juce::Colour(0x00ffffff), 176.0f, 88.0f, false);
-    g.setGradientFill(foldBand);
-    g.fillRect(176.0f, 44.0f, 1216.0f, 44.0f);
-
-    // ---- 4) Left-Cheek Silkscreen Labels (MEMORY CARTRIDGE, VOLUME, AFTER TOUCH, EDIT, BEND RANGE, PORTAMENTO) ----
-    g.setColour(Palette::kSilverInk.withAlpha(0.92f));
+    // ---- 2) Left-Cheek Silkscreen Labels (MEMORY CARTRIDGE, VOLUME, AFTER TOUCH, EDIT, BEND RANGE, PORTAMENTO) ----
+    g.setColour(Palette::kSilverInk.withAlpha(0.95f));
     g.setFont(look_.condensedBold(10.0f).withExtraKerningFactor(0.08f));
-    g.drawText("MEMORY CARTRIDGE", 14.0f, 64.0f, 148.0f, 14.0f, juce::Justification::centred, false);
+    g.drawText("MEMORY CARTRIDGE", juce::Rectangle<float>(14.0f, 64.0f, 148.0f, 14.0f), juce::Justification::centred, false);
 
-    g.setFont(look_.condensedBold(9.5f).withExtraKerningFactor(0.06f));
-    g.drawText("VOLUME", 18.0f, 160.0f, 48.0f, 13.0f, juce::Justification::centred, false);
-    g.drawText("AFTER", 64.0f, 150.0f, 48.0f, 12.0f, juce::Justification::centred, false);
-    g.drawText("TOUCH", 64.0f, 161.0f, 48.0f, 12.0f, juce::Justification::centred, false);
-    g.drawText("EDIT", 110.0f, 160.0f, 48.0f, 13.0f, juce::Justification::centred, false);
+    g.setFont(look_.condensedBold(9.6f).withExtraKerningFactor(0.06f));
+    g.drawText("VOLUME", juce::Rectangle<float>(18.0f, 160.0f, 48.0f, 13.0f), juce::Justification::centred, false);
+    g.drawText("AFTER", juce::Rectangle<float>(64.0f, 150.0f, 48.0f, 12.0f), juce::Justification::centred, false);
+    g.drawText("TOUCH", juce::Rectangle<float>(64.0f, 161.0f, 48.0f, 12.0f), juce::Justification::centred, false);
+    g.drawText("EDIT", juce::Rectangle<float>(110.0f, 160.0f, 48.0f, 13.0f), juce::Justification::centred, false);
 
     // "10 .. 5 .. 0" shared calibration numerals beside the 3 left-cheek sliders
-    g.setFont(look_.monoMedium(8.2f));
-    g.setColour(Palette::kSilverInk.withAlpha(0.68f));
-    g.drawText("10", 3.0f, 182.0f, 16.0f, 10.0f, juce::Justification::centredRight, false);
-    g.drawText("5",  3.0f, 238.0f, 16.0f, 10.0f, juce::Justification::centredRight, false);
-    g.drawText("0",  3.0f, 294.0f, 16.0f, 10.0f, juce::Justification::centredRight, false);
+    g.setFont(look_.monoMedium(8.8f));
+    g.setColour(Palette::kSilverInk.withAlpha(0.84f));
+    g.drawText("10", juce::Rectangle<float>(2.0f, 182.0f, 17.0f, 10.5f), juce::Justification::centredRight, false);
+    g.drawText("5",  juce::Rectangle<float>(2.0f, 238.0f, 17.0f, 10.5f), juce::Justification::centredRight, false);
+    g.drawText("0",  juce::Rectangle<float>(2.0f, 294.0f, 17.0f, 10.5f), juce::Justification::centredRight, false);
 
-    g.setColour(Palette::kSilverInk.withAlpha(0.92f));
-    g.setFont(look_.condensedBold(9.2f).withExtraKerningFactor(0.05f));
-    g.drawText("BEND", 14.0f, 326.0f, 48.0f, 11.0f, juce::Justification::centred, false);
-    g.drawText("RANGE", 14.0f, 336.0f, 48.0f, 11.0f, juce::Justification::centred, false);
-    g.drawText("PORTAMENTO", 64.0f, 336.0f, 92.0f, 11.0f, juce::Justification::centred, false);
+    g.setColour(Palette::kSilverInk.withAlpha(0.95f));
+    g.setFont(look_.condensedBold(9.4f).withExtraKerningFactor(0.05f));
+    g.drawText("BEND", juce::Rectangle<float>(14.0f, 326.0f, 48.0f, 11.5f), juce::Justification::centred, false);
+    g.drawText("RANGE", juce::Rectangle<float>(14.0f, 336.0f, 48.0f, 11.5f), juce::Justification::centred, false);
+    g.drawText("PORTAMENTO", juce::Rectangle<float>(64.0f, 336.0f, 92.0f, 11.5f), juce::Justification::centred, false);
 
-    // ---- 5) Single-Band Flat Tactile Membrane Fascia (#373A3F, y = 212..392) ----
-    const juce::Rectangle<float> mem(177.5f, 212.0f, 1213.0f, 180.0f);
-    juce::ColourGradient memGrad(Palette::kMembraneTop, mem.getX(), mem.getY(),
-                                 Palette::kMembraneBot, mem.getX(), mem.getBottom(), false);
-    g.setGradientFill(memGrad);
-    g.fillRect(mem);
-
-    // Authentic silver-white top & bottom membrane fascia hairlines
-    g.setColour(Palette::kMembraneRule);
-    g.fillRect(mem.getX(), mem.getY(), mem.getWidth(), 1.6f);
-    g.fillRect(mem.getX(), mem.getBottom() - 1.4f, mem.getWidth(), 1.4f);
-
-    // Membrane section headers & rules
-    g.setColour(Palette::kSilverInk.withAlpha(0.90f));
-    g.setFont(look_.condensedBold(9.5f).withExtraKerningFactor(0.08f));
+    // ---- 3) Membrane Section Headers & Rules ----
+    g.setColour(Palette::kSilverInk.withAlpha(0.94f));
+    g.setFont(look_.condensedBold(9.6f).withExtraKerningFactor(0.08f));
     g.drawText("WRITE", 184.0f, 224.0f, 42.0f, 12.0f, juce::Justification::centred, false);
     g.drawText("COPY",  230.0f, 224.0f, 92.0f, 12.0f, juce::Justification::centred, false);
 
@@ -761,39 +802,39 @@ void OpenJX8PEditor::rebuildStaticBgIfNeeded(double scaleFactor) {
     g.fillRect(184.0f, 290.0f, 138.0f, 1.5f);
     g.drawText("EDIT", 184.0f, 279.0f, 138.0f, 11.0f, juce::Justification::centred, false);
 
-    g.setColour(Palette::kSilverInk.withAlpha(0.90f));
+    g.setColour(Palette::kSilverInk.withAlpha(0.94f));
     g.drawText("KEY MODE",    334.0f, 217.0f, 116.0f, 11.0f, juce::Justification::centred, false);
     g.drawText("AFTER TOUCH", 334.0f, 282.0f, 116.0f, 11.0f, juce::Justification::centred, false);
     g.drawText("BANK",        460.0f, 224.0f, 116.0f, 11.0f, juce::Justification::centred, false);
     g.drawText("PATCH CHAIN", 460.0f, 289.0f, 116.0f, 11.0f, juce::Justification::centred, false);
-    g.setFont(look_.condensedBold(8.5f));
+    g.setFont(look_.condensedBold(8.8f));
     g.drawText("RESET",       500.0f, 344.0f, 76.0f, 11.0f, juce::Justification::centred, false);
 
     // TONE 1-32 header + cerulean PARAMETER NUMBER bar strictly under pads 1..9!
     g.setFont(look_.condensedBold(10.0f).withExtraKerningFactor(0.10f));
     g.drawText("TONE", 586.0f, 223.0f, 477.0f, 12.0f, juce::Justification::centred, false);
     g.setColour(Palette::kCeruleanInk);
-    g.fillRect(586.0f, 286.0f, 267.0f, 1.8f); // Strictly under pads 1..9 (cols 0..8 -> 9*30 - 3 = 267 px)
-    g.setFont(look_.condensedBold(9.0f).withExtraKerningFactor(0.09f));
+    g.fillRect(586.0f, 286.0f, 267.0f, 1.8f);
+    g.setFont(look_.condensedBold(9.2f).withExtraKerningFactor(0.09f));
     g.drawText("PARAMETER NUMBER", 586.0f, 288.0f, 267.0f, 12.0f, juce::Justification::centred, false);
 
     // Vertical hairline separating TONE 1..32 from the 59-entry printed EDIT MAP
-    g.setColour(Palette::kMembraneRule.withAlpha(0.45f));
+    g.setColour(Palette::kMembraneRule.withAlpha(0.48f));
     g.fillRect(1068.0f, 218.0f, 1.0f, 168.0f);
 
-    // ---- 6) Far-Right Printed 59-Entry EDIT MAP (sm_017.jpg) ----
+    // ---- 4) Far-Right Printed 59-Entry EDIT MAP (sm_017.jpg) ----
     static constexpr const char* kColTitles[10] = {
         "DCO-1", "DCO-2", "DCO MOD", "MIXER", "VCF",
         "VCA/CH", "LFO", "ENV-1", "ENV-2", "MIDI"
     };
     const float mapX = 1074.0f;
     const float colW = 62.0f;
-    g.setColour(Palette::kMembraneRule.withAlpha(0.14f));
+    g.setColour(Palette::kMembraneRule.withAlpha(0.18f));
     for (int col = 1; col < 5; ++col) {
         g.fillRect(mapX + float(col) * colW - 3.0f, 220.0f, 0.8f, 164.0f);
     }
     g.fillRect(mapX, 307.0f, colW * 5.0f - 4.0f, 0.8f);
-    g.setFont(look_.condensedBold(8.6f).withExtraKerningFactor(0.05f));
+    g.setFont(look_.condensedBold(8.8f).withExtraKerningFactor(0.05f));
     for (int ci = 0; ci < 10; ++ci) {
         const int tier = ci / 5;
         const int col = ci % 5;
@@ -802,14 +843,16 @@ void OpenJX8PEditor::rebuildStaticBgIfNeeded(double scaleFactor) {
         g.setColour(ci == 9 ? Palette::kCeruleanInk : Palette::kSilverInk);
         g.drawText(kColTitles[ci], juce::Rectangle<float>(cx, hy, colW - 2.0f, 10.5f),
                    juce::Justification::centredLeft, false);
-        g.setColour(Palette::kMembraneRule.withAlpha(0.32f));
+        g.setColour(Palette::kMembraneRule.withAlpha(0.36f));
         g.fillRect(cx, hy + 10.5f, colW - 4.0f, 0.8f);
     }
 
-    g.setFont(look_.monoMedium(7.6f));
+    const auto mainMapFont = look_.monoMedium(8.0f);
+    const auto midiMapFont = look_.monoMedium(7.7f);
     for (const auto& cell : editCells_) {
-        g.setColour(cell.paramIndex == 255 ? Palette::kCeruleanInk.withAlpha(0.86f)
-                                           : Palette::kEditMapInk.withAlpha(0.92f));
+        g.setFont(cell.paramIndex == 255 ? midiMapFont : mainMapFont);
+        g.setColour(cell.paramIndex == 255 ? Palette::kCeruleanInk.withAlpha(0.95f)
+                                           : Palette::kEditMapInk.withAlpha(0.96f));
         g.drawText(cell.label, cell.rect, juce::Justification::centredLeft, false);
     }
 }
@@ -948,11 +991,13 @@ void OpenJX8PEditor::paintDynamicMembrane(juce::Graphics& g) const {
 }
 
 void OpenJX8PEditor::paintStage(juce::Graphics& g) {
+    g.setImageResamplingQuality(juce::Graphics::highResamplingQuality);
     const double physScale = g.getInternalContext().getPhysicalPixelScaleFactor();
     rebuildStaticBgIfNeeded(physScale);
     if (staticBg_.isValid()) {
         g.drawImage(staticBg_, juce::Rectangle<float>(0.0f, 0.0f, float(kLogicalW), float(kCollapsedH)));
     }
+    paintFaceplateSilkscreen(g);
     paintTopBar(g);
     paintDynamicMembrane(g);
 }
@@ -1036,6 +1081,34 @@ void OpenJX8PEditor::stageMouseMove(const juce::MouseEvent& e) {
             break;
         }
     }
+    juce::String tip;
+    if (nextCart) {
+        tip = lastSnap_.cartridgeInserted ? "M-16C Memory Cartridge Slot — Click to select Cartridge Bank (C01-C32)"
+                                          : "Empty M-16C Cartridge Slot";
+    } else if (nextPad >= 0) {
+        tip = tooltipForMembranePad(pads_[size_t(nextPad)].button);
+    } else if (nextCell >= 0) {
+        const auto& cell = editCells_[size_t(nextCell)];
+        if (cell.paramIndex < 48) {
+            const int spIdx = jx8p::findToneSpecIndexByParam(cell.paramIndex);
+            tip = (spIdx >= 0)
+                      ? ("EDIT MAP " + juce::String(cell.label) + " (" + jx8p::toneParamSpecs()[size_t(spIdx)].fullName + ") — Click to edit")
+                      : ("EDIT MAP " + juce::String(cell.label) + " — Click to select parameter");
+        } else if (cell.paramIndex == 250) {
+            tip = "EDIT MAP 74 BEND — Click to open PG-800 Bend LFO Depth control";
+        } else {
+            tip = "MIDI EDIT MAP " + juce::String(cell.label) + " — Click to open MIDI Settings";
+        }
+    } else if (vfd_.getBounds().toFloat().contains(pt)) {
+        tip = "16-Character Vacuum Fluorescent Display: " + vfd_.currentText().trim();
+    } else if (topMeterRect_.toFloat().contains(pt)) {
+        tip = "Stereo Output Level Meter (L / R)";
+    } else if (statusPillRect_.toFloat().contains(pt)) {
+        tip = lastSnap_.romLoaded ? "Engine Status: v2.1 Dual-CPU Hardware ROMs Active"
+                                  : "Engine Status: Zero-ROM Standalone Silicon Engine (664 Bundled Presets)";
+    }
+    if (stage_.getTooltip() != tip)
+        stage_.setTooltip(tip);
     // Hover-transition repaint gating: zero repaints while mouse moves within the same region!
     if (nextCart == cartSlotHovered_ && nextPad == hoveredPadIdx_ && nextCell == hoveredEditCellIdx_) return;
     cartSlotHovered_ = nextCart;
@@ -1046,6 +1119,7 @@ void OpenJX8PEditor::stageMouseMove(const juce::MouseEvent& e) {
 }
 
 void OpenJX8PEditor::stageMouseExit(const juce::MouseEvent&) {
+    stage_.setTooltip({});
     if (!cartSlotHovered_ && hoveredPadIdx_ < 0 && hoveredEditCellIdx_ < 0) return;
     cartSlotHovered_ = false;
     hoveredPadIdx_ = -1;
@@ -1066,6 +1140,15 @@ void OpenJX8PEditor::syncUiFromSnapshot(const JX8PUiSnapshot& snap) {
     if (bendRangeSw_ != nullptr) bendRangeSw_->setNormValueFromHost(float(snap.bendRangeIdx) / 3.0f);
     if (portaSlider_ != nullptr) portaSlider_->setNormValueFromHost(snap.portaTime);
     if (portaOnSw_ != nullptr) portaOnSw_->setNormValueFromHost(snap.portaOn ? 1.0f : 0.0f);
+
+    for (auto* c : cheekControls_) {
+        if (auto* p = proc_.apvts.getParameter(c->paramId())) {
+            const int cc = proc_.midiCc().assignment(c->paramId());
+            const juce::String ccTag = (cc >= 0) ? (" [CC " + juce::String(cc) + "]") : juce::String{};
+            c->setTooltip(p->getName(64) + ": " + p->getCurrentValueAsText() + ccTag
+                          + " — Double-click to reset; right-click or Alt-click for Lock / CC / Value");
+        }
+    }
 
     wheelBay_.setFromHost(snap.pitchBend, snap.modWheel, snap.modPush);
     keyboard_.setActiveNotes(snap.activeNotes);
@@ -1251,11 +1334,18 @@ void OpenJX8PEditor::toggleSettingsOverlay(bool show) {
         pg800_.setScrollWheelEnabled(next.scrollWheelEnabled);
         unisonStrip_.setScrollWheelEnabled(next.scrollWheelEnabled);
         for (auto* c : cheekControls_) c->setScrollWheelEnabled(next.scrollWheelEnabled);
+        if (next.tooltipsEnabled && tooltipWindow_ == nullptr)
+            tooltipWindow_ = std::make_unique<juce::TooltipWindow>(this, 500);
+        if (!next.tooltipsEnabled)
+            tooltipWindow_.reset();
         refreshFromProcessorNow();
     };
     cb.onSaveDefaults = [this]() { proc_.getExtendedSettings().saveDefaults("OpenAM-JX8P"); };
     cb.onSaveCcProfile = [this](const juce::File& f) { proc_.midiCc().saveProfile(f); };
-    cb.onLoadCcProfile = [this](const juce::File& f) { proc_.midiCc().loadProfile(f); };
+    cb.onLoadCcProfile = [this](const juce::File& f) {
+        if (proc_.midiCc().loadProfile(f) && settingsDialog_ != nullptr)
+            settingsDialog_->refreshCcSummary();
+    };
     cb.onClose = [this]() {
         if (settingsDialog_ != nullptr) settingsDialog_->setLookAndFeel(nullptr);
         settingsDialog_.reset();

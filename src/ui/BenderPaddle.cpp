@@ -8,6 +8,7 @@ namespace jx8p_ui {
 PerformanceWheelBay::PerformanceWheelBay(const JX8PLook& look) : look_(look) {
     setWantsKeyboardFocus(true);
     setTitle("Pitch and Modulation Bay");
+    setTooltip("Pitch Bend & Modulation Wheels — Drag Pitch (spring-return) or Mod (CC 1; double-click Mod to reset)");
 }
 
 PerformanceWheelBay::~PerformanceWheelBay() {
@@ -20,6 +21,9 @@ void PerformanceWheelBay::setClassicBenderMode(bool classic) {
     if (classicBender_ == classic) return;
     releasePitchSpring();
     classicBender_ = classic;
+    setTooltip(classicBender_
+                   ? "Classic Bender / LFO Lever — Drag left/right for Pitch Bend, push up for LFO Modulation (spring-return)"
+                   : "Pitch Bend & Modulation Wheels — Drag Pitch (spring-return) or Mod (CC 1; double-click Mod to reset)");
     repaint();
 }
 
@@ -343,6 +347,17 @@ void PerformanceWheelBay::mouseMove(const juce::MouseEvent& e) {
     if (!classicBender_ && modWheelRect().contains(e.position)) next = 2;
     if (hoverZone_ != next) {
         hoverZone_ = next;
+        if (next == 1)
+            setTooltip("Pitch Bend Wheel — Drag vertically (spring-return to center; Shift for fine bend)");
+        else if (next == 2)
+            setTooltip("Modulation Wheel (CC 1, " + juce::String(juce::roundToInt(modVal_ * 100.0f))
+                       + "%) — Drag or scroll wheel; double-click to reset to 0%");
+        else if (next == 3)
+            setTooltip("Classic Bender / LFO Lever — Drag left/right for Pitch Bend, push up for LFO Modulation (spring-return)");
+        else
+            setTooltip(classicBender_
+                           ? "Classic Bender / LFO Lever — Drag left/right for Pitch Bend, push up for LFO Modulation (spring-return)"
+                           : "Pitch Bend & Modulation Wheels — Drag Pitch (spring-return) or Mod (CC 1; double-click Mod to reset)");
         repaint();
     }
 }

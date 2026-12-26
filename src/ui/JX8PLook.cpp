@@ -401,10 +401,10 @@ void JX8PLook::drawFlutedRotaryKnob(juce::Graphics& g, juce::Rectangle<float> ar
         g.drawLine(cx + std::cos(ang) * r0, cy + std::sin(ang) * r0,
                    cx + std::cos(ang) * r1, cy + std::sin(ang) * r1, major ? 1.3f : 0.9f);
     }
-    g.setColour(Palette::kSilverInk.withAlpha(0.75f));
-    g.setFont(look.monoMedium(7.2f));
-    g.drawText("-", juce::Rectangle<float>(cx - r - 8.5f, cy + r * 0.58f, 8.0f, 8.0f), juce::Justification::centred, false);
-    g.drawText("+", juce::Rectangle<float>(cx + r + 0.5f, cy + r * 0.58f, 8.0f, 8.0f), juce::Justification::centred, false);
+    g.setColour(Palette::kSilverInk.withAlpha(0.84f));
+    g.setFont(look.monoMedium(7.8f));
+    g.drawText("-", juce::Rectangle<float>(cx - r - 8.5f, cy + r * 0.58f, 8.5f, 8.5f), juce::Justification::centred, false);
+    g.drawText("+", juce::Rectangle<float>(cx + r + 0.5f, cy + r * 0.58f, 8.5f, 8.5f), juce::Justification::centred, false);
 
     // 11 o'clock cast shadow
     g.setColour(juce::Colour(0x7c000000));
@@ -485,8 +485,8 @@ void JX8PLook::drawMembranePad(juce::Graphics& g, juce::Rectangle<float> r,
         const bool copyDown = (line1 == "CART_DN");
         const bool copyUp   = (line1 == "CART_UP");
         if (copyDown || copyUp) {
-            g.setFont(look.condensedBold(7.2f));
-            g.drawText("CARTRIDGE", juce::Rectangle<float>(pad.getX() + 1.0f, pad.getY() + 2.5f, pad.getWidth() - 2.0f, 9.0f),
+            g.setFont(look.condensedBold(7.6f));
+            g.drawText("CARTRIDGE", juce::Rectangle<float>(pad.getX() + 0.5f, pad.getY() + 2.2f, pad.getWidth() - 1.0f, 9.5f),
                        juce::Justification::centred, false);
             const float cx = pad.getCentreX();
             const float cy = pad.getCentreY();
@@ -494,14 +494,14 @@ void JX8PLook::drawMembranePad(juce::Graphics& g, juce::Rectangle<float> r,
             if (copyDown) arrow.addTriangle(cx - 4.0f, cy - 2.2f, cx + 4.0f, cy - 2.2f, cx, cy + 3.2f);
             if (copyUp)   arrow.addTriangle(cx - 4.0f, cy + 3.0f, cx + 4.0f, cy + 3.0f, cx, cy - 2.6f);
             g.fillPath(arrow);
-            g.drawText("MEMORY", juce::Rectangle<float>(pad.getX() + 1.0f, pad.getBottom() - 11.5f, pad.getWidth() - 2.0f, 9.0f),
+            g.drawText("MEMORY", juce::Rectangle<float>(pad.getX() + 0.5f, pad.getBottom() - 11.8f, pad.getWidth() - 1.0f, 9.5f),
                        juce::Justification::centred, false);
         }
         if (!copyDown && !copyUp) {
-            const float fontH = twoLines ? 7.6f
+            const float fontH = twoLines ? 7.8f
                                          : (pad.getWidth() < 30.0f ? 10.6f
-                                         : (line1.length() >= 9 ? 6.2f
-                                         : (line1.length() >= 7 ? 7.4f : 8.6f)));
+                                         : (line1.length() >= 9 ? 7.1f
+                                         : (line1.length() >= 7 ? 7.8f : 8.8f)));
             g.setFont(look.condensedBold(fontH));
             if (!twoLines) {
                 g.drawText(line1, pad.reduced(1.0f, 1.0f), juce::Justification::centred, false);

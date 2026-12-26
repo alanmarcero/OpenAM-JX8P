@@ -61,16 +61,20 @@ Pg800Panel::Pg800Panel(OpenJX8PProcessor& proc, const JX8PLook& look)
     };
 
     setupBtn(manualBtn_, Palette::kOffWhitePad, Palette::kPadDarkInk);
+    manualBtn_.setTooltip("PG-800 Manual — Send all current PG-800 control positions to the synthesizer");
     manualBtn_.onClick = [this]() { proc_.sendPg800ManualMode(); };
 
     setupBtn(writeBtn_, Palette::kCoralPad, Palette::kCoralInk);
+    writeBtn_.setTooltip("PG-800 Write — Arm tone memory write on the synthesizer");
     writeBtn_.onClick = [this]() { proc_.tapButton(jx8p::JX8PBoard::Button::Write); };
 
     setupBtn(auditionBtn_, Palette::kTopBarSurface, Palette::kSilverInk);
+    auditionBtn_.setTooltip("Toggle C-Major Audition Chord");
     auditionBtn_.setClickingTogglesState(true);
     auditionBtn_.onClick = [this]() { proc_.triggerAuditionChord(auditionBtn_.getToggleState()); };
 
     setupBtn(cartToggleBtn_, Palette::kTopBarSurface, Palette::kSilverInk);
+    cartToggleBtn_.setTooltip("Insert or Eject Virtual M-16C Memory Cartridge");
     cartToggleBtn_.setClickingTogglesState(true);
     cartToggleBtn_.setToggleState(true, juce::dontSendNotification);
     cartToggleBtn_.onClick = [this]() {
@@ -80,6 +84,7 @@ Pg800Panel::Pg800Panel(OpenJX8PProcessor& proc, const JX8PLook& look)
     };
 
     setupBtn(protectBtn_, Palette::kTopBarSurface, Palette::kSilverInk);
+    protectBtn_.setTooltip("Toggle Rear-Panel Memory Protect Switch");
     protectBtn_.setClickingTogglesState(true);
     protectBtn_.onClick = [this]() {
         const bool prot = protectBtn_.getToggleState();
@@ -177,12 +182,34 @@ void Pg800Panel::syncFromSnapshot(const JX8PUiSnapshot& snap) {
             norm = float(step) / float(sp.numSteps - 1);
         }
         toneControls_[i]->setNormValueFromHost(norm);
+        const int cc = proc_.midiCc().assignment(sp.apvtsId);
+        const juce::String ccTag = (cc >= 0) ? (" [CC " + juce::String(cc) + "]") : juce::String{};
+        toneControls_[i]->setTooltip(
+            juce::String(sp.editCode) + " " + sp.fullName + ": " + juce::String(jx8p::formatToneParamValue(sp, val7))
+            + ccTag + " — Double-click to reset; right-click or Alt-click for Lock / CC / Value");
     }
-    if (bendLfoCtrl_ != nullptr) bendLfoCtrl_->setNormValueFromHost(float(snap.bendLfoDepth) / 127.0f);
-    if (uniDetuneCtrl_ != nullptr) uniDetuneCtrl_->setNormValueFromHost(float(snap.unisonDetune) / 127.0f);
+    if (bendLfoCtrl_ != nullptr) {
+        bendLfoCtrl_->setNormValueFromHost(float(snap.bendLfoDepth) / 127.0f);
+        const int cc = proc_.midiCc().assignment("bend_lfo_depth");
+        const juce::String ccTag = (cc >= 0) ? (" [CC " + juce::String(cc) + "]") : juce::String{};
+        bendLfoCtrl_->setTooltip("74 Bend LFO Depth: " + juce::String((int(snap.bendLfoDepth) * 100) >> 7) + ccTag
+                                 + " — Double-click to reset; right-click or Alt-click for Lock / CC / Value");
+    }
+    if (uniDetuneCtrl_ != nullptr) {
+        uniDetuneCtrl_->setNormValueFromHost(float(snap.unisonDetune) / 127.0f);
+        const int cc = proc_.midiCc().assignment("unison_detune");
+        const juce::String ccTag = (cc >= 0) ? (" [CC " + juce::String(cc) + "]") : juce::String{};
+        uniDetuneCtrl_->setTooltip("Unison Detune: " + juce::String(int(snap.unisonDetune)) + ccTag
+                                  + " — Double-click to reset; right-click or Alt-click for Lock / CC / Value");
+    }
     if (masterTuneCtrl_ != nullptr) {
-        if (auto* p = proc_.apvts.getParameter("master_tune"))
+        if (auto* p = proc_.apvts.getParameter("master_tune")) {
             masterTuneCtrl_->setNormValueFromHost(p->convertTo0to1(float(snap.masterTuneHz)));
+            const int cc = proc_.midiCc().assignment("master_tune");
+            const juce::String ccTag = (cc >= 0) ? (" [CC " + juce::String(cc) + "]") : juce::String{};
+            masterTuneCtrl_->setTooltip("Master Tune: " + p->getCurrentValueAsText() + ccTag
+                                        + " — Double-click to reset to 440.0 Hz; right-click or Alt-click for Lock / CC / Value");
+        }
     }
 
     cartToggleBtn_.setToggleState(snap.cartridgeInserted, juce::dontSendNotification);

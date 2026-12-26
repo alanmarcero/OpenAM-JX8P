@@ -733,11 +733,144 @@ int runComprehensiveTests() {
                 check(fired == 0, "A right-click or Alt-click that moves 1 px fires no top-bar or PG-800 button");
             }
 
-            // Tooltips need a TooltipWindow
+            // Tooltips need a TooltipWindow and honour ExtendedSettings::tooltipsEnabled (JX8P-c12)
             {
-                bool hasTooltipWindow = false;
-                for (auto* child : ed->getChildren()) hasTooltipWindow |= dynamic_cast<juce::TooltipWindow*>(child) != nullptr;
-                check(hasTooltipWindow, "The editor owns a TooltipWindow, so control tooltips show");
+                const auto countTooltipWindows = [&]() {
+                    int n = 0;
+                    for (auto* child : ed->getChildren())
+                        if (dynamic_cast<juce::TooltipWindow*>(child) != nullptr) ++n;
+                    return n;
+                };
+                check(countTooltipWindows() == 1, "The editor owns a TooltipWindow, so control tooltips show");
+
+                check(ed->leftCheekControls().front()->getTooltip().isNotEmpty(),
+                      "JX8P-c12: Left-cheek VOLUME control exposes a live hover tooltip");
+                check(ed->pg800Panel().allParamControls().front()->getTooltip().isNotEmpty(),
+                      "JX8P-c12: PG-800 controls expose live hover tooltips");
+                check(ed->wheelBay().getTooltip().isNotEmpty(),
+                      "JX8P-c12: Performance wheel bay exposes a hover tooltip");
+                check(ed->unisonStrip().getTooltip().isNotEmpty(),
+                      "JX8P-c12: Unison strip exposes a hover tooltip");
+
+                auto& stg = ed->stageComponent();
+                auto* stgTip = dynamic_cast<juce::TooltipClient*>(&stg);
+                check(stgTip != nullptr, "JX8P-c12: Stage implements TooltipClient for membrane pads and EDIT MAP");
+                if (stgTip != nullptr && !ed->membranePads().empty() && !ed->editMapCells().empty()) {
+                    const auto padPt = ed->membranePads().front().rect.getCentre();
+                    stg.mouseMove(makeEvent(stg, padPt, juce::ModifierKeys::noModifiers));
+                    const auto padTooltip = stgTip->getTooltip();
+                    const auto cellPt = ed->editMapCells().front().rect.getCentre();
+                    stg.mouseMove(makeEvent(stg, cellPt, juce::ModifierKeys::noModifiers));
+                    const auto cellTooltip = stgTip->getTooltip();
+                    stg.mouseExit(makeEvent(stg, cellPt, juce::ModifierKeys::noModifiers));
+                    check(padTooltip.isNotEmpty() && cellTooltip.isNotEmpty(),
+                          "JX8P-c12: Hovering membrane pads and EDIT MAP cells updates Stage tooltip");
+                }
+
+                // Toggle "Show Tooltips" inside ExtendedSettingsDialog and verify TooltipWindow count 1 -> 0 -> 1
+                ed->toggleSettingsOverlay(true);
+                juce::ToggleButton* showTipsToggle = nullptr;
+                std::function<void(juce::Component&)> findTipsToggle = [&](juce::Component& root) {
+                    if (auto* tb = dynamic_cast<juce::ToggleButton*>(&root);
+                        tb != nullptr && tb->getButtonText() == "Show Tooltips") {
+                        showTipsToggle = tb;
+                        return;
+                    }
+                    if (auto* tc = dynamic_cast<juce::TabbedComponent*>(&root)) {
+                        for (int t = 0; t < tc->getNumTabs() && showTipsToggle == nullptr; ++t)
+                            if (auto* page = tc->getTabContentComponent(t))
+                                findTipsToggle(*page);
+                    }
+                    if (auto* vp = dynamic_cast<juce::Viewport*>(&root)) {
+                        if (auto* viewed = vp->getViewedComponent())
+                            findTipsToggle(*viewed);
+                    }
+                    for (auto* c : root.getChildren()) {
+                        findTipsToggle(*c);
+                        if (showTipsToggle != nullptr) return;
+                    }
+                };
+                findTipsToggle(*ed);
+                check(showTipsToggle != nullptr, "JX8P-c12: ExtendedSettingsDialog exposes Show Tooltips toggle");
+                if (showTipsToggle != nullptr) {
+                    showTipsToggle->setToggleState(false, juce::sendNotificationSync);
+                    const int afterOff = countTooltipWindows();
+                    showTipsToggle->setToggleState(true, juce::sendNotificationSync);
+                    const int afterOn = countTooltipWindows();
+                    check(afterOff == 0 && afterOn == 1 && proc.getExtendedSettings().tooltipsEnabled,
+                          "JX8P-c12: Show Tooltips toggle removes and restores TooltipWindow live");
+                }
+                ed->toggleSettingsOverlay(false);
+
+                // Formatted text round-trip (ATC1-c11) & Value submenu bipolar center / discrete deduplication (VA-c11)
+                auto* mvParam = proc.apvts.getParameter("master_volume");
+                auto* rngParam = proc.apvts.getParameter("pg_00");
+                auto* tuneParam = proc.apvts.getParameter("pg_02");
+                auto* cutParam = proc.apvts.getParameter("pg_23");
+                check(mvParam != nullptr && std::abs(mvParam->convertFrom0to1(mvParam->getValueForText("100%")) - 1.0f) < 0.01f,
+                      "ATC1-c11: master_volume parses formatted '100%' text");
+                check(rngParam != nullptr && juce::roundToInt(rngParam->convertFrom0to1(rngParam->getValueForText("16'"))) <= 31
+                          && juce::roundToInt(rngParam->convertFrom0to1(rngParam->getValueForText("2'"))) >= 96,
+                      "ATC1-c11: discrete pg_00 DCO-1 Range parses formatted '16\\'' and '2\\'' labels");
+                check(tuneParam != nullptr
+                          && juce::roundToInt(tuneParam->convertFrom0to1(tuneParam->getValueForText("-12"))) <= 5
+                          && juce::roundToInt(tuneParam->convertFrom0to1(tuneParam->getValueForText("12"))) >= 122
+                          && std::abs(juce::roundToInt(tuneParam->convertFrom0to1(tuneParam->getValueForText("00"))) - 64) <= 1,
+                      "ATC1-c11: bipolar pg_02 DCO-1 Tune parses '-12', '12', and '00'");
+                check(cutParam != nullptr
+                          && std::abs(juce::roundToInt(cutParam->convertFrom0to1(cutParam->getValueForText("50"))) - 64) <= 1,
+                      "ATC1-c11: 00..99 pg_23 VCF Cutoff parses formatted '50' to midpoint ~64");
+
+                juce::PopupMenu tuneMenu;
+                std::vector<float> tuneVals;
+                proc.midiCc().addValueMenuItems(tuneMenu, "pg_02", tuneVals);
+                bool hasBipolarZero = false;
+                for (juce::PopupMenu::MenuItemIterator it(tuneMenu); it.next();)
+                    if (it.getItem().text == "00" || it.getItem().text == "+00" || it.getItem().text == "0")
+                        hasBipolarZero = true;
+                check(hasBipolarZero, "VA-c11: Bipolar pg_02 Value submenu includes center zero item");
+
+                juce::PopupMenu rngMenu;
+                std::vector<float> rngVals;
+                proc.midiCc().addValueMenuItems(rngMenu, "pg_00", rngVals);
+                check(rngVals.size() == 4u, "Discrete 4-step pg_00 Value submenu deduplicates to 4 unique range items");
+
+                // PatchBrowser Close ignores right-click and Alt-click + 2px drag (TX81Z-c13)
+                ed->toggleBrowserOverlay(true);
+                juce::Component* browserClose = nullptr;
+                std::function<void(juce::Component&)> findClose = [&](juce::Component& root) {
+                    for (auto* c : root.getChildren()) {
+                        if (auto* tb = dynamic_cast<juce::TextButton*>(c);
+                            tb != nullptr && tb->getButtonText() == "Close") {
+                            browserClose = tb;
+                            return;
+                        }
+                        findClose(*c);
+                        if (browserClose != nullptr) return;
+                    }
+                };
+                findClose(*ed);
+                check(browserClose != nullptr, "TX81Z-c13: PatchBrowser Close button found");
+                if (browserClose != nullptr) {
+                    juce::Component::SafePointer<juce::Component> safeClose(browserClose);
+                    for (int mods : { int(juce::ModifierKeys::rightButtonModifier),
+                                      int(juce::ModifierKeys::leftButtonModifier | juce::ModifierKeys::altModifier) }) {
+                        if (safeClose == nullptr) break;
+                        const auto ctr = safeClose->getLocalBounds().getCentre().toFloat();
+                        safeClose->mouseDown(makeEvent(*safeClose, ctr, juce::ModifierKeys(mods)));
+                        safeClose->mouseDrag(makeEvent(*safeClose, ctr.translated(2.0f, 1.0f), juce::ModifierKeys(mods)));
+                        safeClose->mouseUp(makeEvent(*safeClose, ctr.translated(2.0f, 1.0f), juce::ModifierKeys(mods)));
+                    }
+                    const bool stayedOpen = (safeClose != nullptr && safeClose->isVisible() && ed->isBrowserOverlayOpen());
+                    if (safeClose != nullptr) {
+                        const auto ctr = safeClose->getLocalBounds().getCentre().toFloat();
+                        safeClose->mouseDown(makeEvent(*safeClose, ctr, juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier)));
+                        safeClose->mouseUp(makeEvent(*safeClose, ctr, juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier)));
+                    }
+                    check(stayedOpen && !ed->isBrowserOverlayOpen(),
+                          "TX81Z-c13: PatchBrowser Close ignores right-click and Alt-click + 2px drag");
+                }
+                ed->toggleBrowserOverlay(false);
             }
 
             // Hovering a left-cheek control shows its name and value in the readout

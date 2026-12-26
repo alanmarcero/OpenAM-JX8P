@@ -10,7 +10,8 @@ namespace jx8p_ui {
 //  - Default: JX-8P-inspired twin vertical PITCH (spring-return vermilion bar)
 //    & MOD (latching continuous CC 1 emerald/cerulean bar) wheels.
 //  - Extended Settings toggle: Classic 1985 circular pewter PITCH BENDER / LFO torus.
-class PerformanceWheelBay : public juce::Component {
+class PerformanceWheelBay : public juce::Component,
+                            public juce::SettableTooltipClient {
 public:
     explicit PerformanceWheelBay(const JX8PLook& look);
     ~PerformanceWheelBay() override;
