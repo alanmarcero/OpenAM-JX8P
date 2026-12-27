@@ -306,16 +306,16 @@ OpenJX8PEditor::OpenJX8PEditor(OpenJX8PProcessor& processor)
     pg800ToggleBtn_.chevron = pg800Expanded_ ? SafeTopButton::Chevron::Up : SafeTopButton::Chevron::Down;
 
     // Configure aspect-ratio-locked resizable window (never storing expanded height as savedEditorH_).
-    const int targetLogicalH = pg800Expanded_ ? kExpandedH : kCollapsedH;
+    const int targetTotalH = pg800Expanded_ ? kExpandedTotalH : kCollapsedTotalH;
     const int initW = (proc_.savedEditorWidth() >= 720 && proc_.savedEditorWidth() <= 2400)
         ? proc_.savedEditorWidth()
-        : computeFittedWidth(targetLogicalH);
-    const int initH = int(std::lround(double(initW) * double(targetLogicalH) / double(kLogicalW)));
+        : computeFittedWidth(targetTotalH);
+    const int initH = int(std::lround(double(initW) * double(targetTotalH) / double(kLogicalW)));
 
     setResizable(true, true);
-    getConstrainer()->setFixedAspectRatio(double(kLogicalW) / double(targetLogicalH));
-    setResizeLimits(720, int(std::lround(720.0 * double(targetLogicalH) / double(kLogicalW))),
-                    2400, int(std::lround(2400.0 * double(targetLogicalH) / double(kLogicalW))));
+    getConstrainer()->setFixedAspectRatio(double(kLogicalW) / double(targetTotalH));
+    setResizeLimits(720, int(std::lround(720.0 * double(targetTotalH) / double(kLogicalW))),
+                    2400, int(std::lround(2400.0 * double(targetTotalH) / double(kLogicalW))));
     setSize(initW, initH);
 
     layoutStageChildren();
@@ -370,13 +370,13 @@ void OpenJX8PEditor::setPg800Expanded(bool expanded) {
     pg800ToggleBtn_.setColour(juce::TextButton::buttonColourId,
                               pg800Expanded_ ? juce::Colour(0xff195341) : jx8p_ui::Palette::kTopBarSurface);
 
-    const int targetLogicalH = pg800Expanded_ ? kExpandedH : kCollapsedH;
-    const int clampedW = std::min(curW, computeFittedWidth(targetLogicalH));
-    const int nextH = int(std::lround(double(clampedW) * double(targetLogicalH) / double(kLogicalW)));
+    const int targetTotalH = pg800Expanded_ ? kExpandedTotalH : kCollapsedTotalH;
+    const int clampedW = std::min(curW, computeFittedWidth(targetTotalH));
+    const int nextH = int(std::lround(double(clampedW) * double(targetTotalH) / double(kLogicalW)));
 
-    getConstrainer()->setFixedAspectRatio(double(kLogicalW) / double(targetLogicalH));
-    setResizeLimits(720, int(std::lround(720.0 * double(targetLogicalH) / double(kLogicalW))),
-                    2400, int(std::lround(2400.0 * double(targetLogicalH) / double(kLogicalW))));
+    getConstrainer()->setFixedAspectRatio(double(kLogicalW) / double(targetTotalH));
+    setResizeLimits(720, int(std::lround(720.0 * double(targetTotalH) / double(kLogicalW))),
+                    2400, int(std::lround(2400.0 * double(targetTotalH) / double(kLogicalW))));
     setSize(clampedW, nextH);
     layoutStageChildren();
     repaint();
@@ -664,18 +664,20 @@ void OpenJX8PEditor::layoutStageChildren() {
     // ---- 6) Collapsible Authentic May 1985 PG-800 Deck ----
     pg800_.setBounds(0, kCollapsedH, kLogicalW, kExpandedH - kCollapsedH);
 
-    // Apply uniform scale transform to stage_ so resizing never letterboxes or distorts proportions.
-    const float sx = float(getWidth()) / float(kLogicalW);
-    const float sy = float(getHeight()) / float(stageH);
-    const float scale = std::min(sx, sy);
-    stage_.setTransform(juce::AffineTransform::scale(scale));
+    // Keep the scaled hardware stage strictly above the 20 px bottom version footer.
+    const auto content = getLocalBounds().withTrimmedBottom(kFooterH);
+    const float sx = float(content.getWidth()) / float(kLogicalW);
+    const float sy = float(content.getHeight()) / float(stageH);
+    const float scale = std::max(0.1f, std::min(sx, sy));
+    const float offsetX = 0.5f * (float(content.getWidth()) - float(kLogicalW) * scale);
+    stage_.setTransform(juce::AffineTransform::scale(scale).translated(offsetX, 0.0f));
 
-    // Layout modal overlays cleanly inside the scaled window bounds.
+    // Layout modal overlays cleanly inside the scaled window bounds above the footer.
     if (patchBrowser_ != nullptr && patchBrowser_->isVisible()) {
-        patchBrowser_->setBounds(getLocalBounds().reduced(24, 38));
+        patchBrowser_->setBounds(content.reduced(24, 38));
     }
     if (settingsDialog_ != nullptr && settingsDialog_->isVisible()) {
-        const auto area = getLocalBounds().reduced(40, 42);
+        const auto area = content.reduced(40, 42);
         const int dw = std::min(740, area.getWidth());
         const int dh = std::min(440, area.getHeight());
         settingsDialog_->setBounds(area.withSizeKeepingCentre(dw, dh));
@@ -686,7 +688,7 @@ void OpenJX8PEditor::resized() {
     layoutStageChildren();
     // Save collapsed dimensions only (never persist expanded PG-800 height as savedEditorH_).
     const int w = getWidth();
-    const int collapsedH = int(std::lround(double(w) * double(kCollapsedH) / double(kLogicalW)));
+    const int collapsedH = int(std::lround(double(w) * double(kCollapsedTotalH) / double(kLogicalW)));
     proc_.setSavedEditorSize(w, collapsedH);
 }
 
@@ -1012,6 +1014,16 @@ void OpenJX8PEditor::paintStage(juce::Graphics& g) {
 
 void OpenJX8PEditor::paint(juce::Graphics& g) {
     g.fillAll(jx8p_ui::Palette::kTopBarBg);
+
+    const auto footer = getLocalBounds().removeFromBottom(kFooterH);
+    g.setColour(jx8p_ui::Palette::kTopBarBorder);
+    g.fillRect(footer.getX(), footer.getY(), footer.getWidth(), 1);
+
+    g.setColour(jx8p_ui::Palette::kTopBarMuted);
+    g.setFont(look_.monoMedium(11.0f));
+    g.drawText("v" JucePlugin_VersionString,
+               footer.reduced(8, 1).withTrimmedRight(18),
+               juce::Justification::centredRight, false);
 }
 
 void OpenJX8PEditor::paintOverChildren(juce::Graphics& g) {

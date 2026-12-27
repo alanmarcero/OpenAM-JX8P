@@ -31,8 +31,11 @@ class OpenJX8PEditor : public juce::AudioProcessorEditor,
 public:
     static constexpr int kLogicalW   = 1440;
     static constexpr int kTopBarH    = 34;
+    static constexpr int kFooterH    = 20;
     static constexpr int kCollapsedH = 700;
     static constexpr int kExpandedH  = 1240;
+    static constexpr int kCollapsedTotalH = kCollapsedH + kFooterH;
+    static constexpr int kExpandedTotalH  = kExpandedH + kFooterH;
 
     explicit OpenJX8PEditor(OpenJX8PProcessor& processor);
     ~OpenJX8PEditor() override;

@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.0.6
+- Added a 20 px bottom version footer bar (`v2.0.6`) across both collapsed and expanded PG-800 views, positioned cleanly clear of the keybed, PG-800 controls, and bottom-right resize grip.
+
 ## 2.0.5
 - Raised polyphony to 24 voices in both Standalone Silicon mode (4x 6-voice `JX8PAnalog` banks feeding the shared HPF and `MN3009`/`MN3101` stereo BBD chorus) and Hardware ROM mode (4 synchronized 6-voice `JX8PBoard` instances with idle board sleep, exact Note On/Off ownership tracking, 12-note Unison pairs, and unchanged single-voice loudness).
 - Updated the PG-800 Live Silicon Telemetry bay and tooltips to show all 24 IR3R05 voices.

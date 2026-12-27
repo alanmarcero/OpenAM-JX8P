@@ -419,8 +419,17 @@ int runComprehensiveTests() {
             ed->toggleBrowserOverlay(false);
 
             // Geometry & pairwise non-overlap checks across collapsed faceplate + expanded PG-800
+            const float collapsedStageBottom = ed->stageComponent().getBounds().toFloat().getBottomRight()
+                .transformedBy(ed->stageComponent().getTransform()).y;
+            const bool collapsedClearsFooter =
+                collapsedStageBottom <= float(ed->getHeight() - OpenJX8PEditor::kFooterH) + 0.5f;
             ed->setPg800Expanded(true);
             ed->refreshFromProcessorNow();
+            const float expandedStageBottom = ed->stageComponent().getBounds().toFloat().getBottomRight()
+                .transformedBy(ed->stageComponent().getTransform()).y;
+            check(collapsedClearsFooter
+                      && expandedStageBottom <= float(ed->getHeight() - OpenJX8PEditor::kFooterH) + 0.5f,
+                  "Scaled stage clears the 20 px bottom version footer in both collapsed and expanded views");
 
             auto checkNoOverlap = [](const std::vector<juce::Rectangle<float>>& rects) -> bool {
                 for (size_t i = 0; i < rects.size(); ++i) {
@@ -1266,10 +1275,10 @@ int main(int argc, char** argv) {
     proc.setDemoSnapshotState(true);
 
     std::unique_ptr<OpenJX8PEditor> ed(static_cast<OpenJX8PEditor*>(proc.createEditor()));
-    ed->setSize(OpenJX8PEditor::kLogicalW, OpenJX8PEditor::kCollapsedH);
+    ed->setSize(OpenJX8PEditor::kLogicalW, OpenJX8PEditor::kCollapsedTotalH);
     if (expanded) {
         ed->setPg800Expanded(true);
-        ed->setSize(OpenJX8PEditor::kLogicalW, OpenJX8PEditor::kExpandedH);
+        ed->setSize(OpenJX8PEditor::kLogicalW, OpenJX8PEditor::kExpandedTotalH);
     }
     if (classicBender) ed->setClassicBenderMode(true);
     ed->refreshFromProcessorNow();
