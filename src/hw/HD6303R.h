@@ -38,6 +38,15 @@ public:
     HD6303R();
 
     void setBus(ReadFn r, WriteFn w) { extRead_ = std::move(r); extWrite_ = std::move(w); }
+    void setFastMemory(const uint8_t* romPtr, uint16_t romBase, uint32_t romSize,
+                       uint8_t* ramPtr, uint16_t ramBase, uint32_t ramSize) noexcept {
+        fastRom_ = romPtr;
+        fastRomBase_ = romBase;
+        fastRomSize_ = romSize;
+        fastRam_ = ramPtr;
+        fastRamBase_ = ramBase;
+        fastRamSize_ = ramSize;
+    }
     void setPort1Callbacks(PortReadFn r, PortWriteFn w) { p1Read_ = std::move(r); p1Write_ = std::move(w); }
     void setPort2Callbacks(PortReadFn r, PortWriteFn w) { p2Read_ = std::move(r); p2Write_ = std::move(w); }
     void setSciTxCallback(SciTxFn fn) { sciTxFn_ = std::move(fn); }
@@ -75,6 +84,12 @@ public:
 private:
     ReadFn      extRead_;
     WriteFn     extWrite_;
+    const uint8_t* fastRom_ = nullptr;
+    uint16_t    fastRomBase_ = 0;
+    uint32_t    fastRomSize_ = 0;
+    uint8_t*    fastRam_ = nullptr;
+    uint16_t    fastRamBase_ = 0;
+    uint32_t    fastRamSize_ = 0;
     PortReadFn  p1Read_;
     PortWriteFn p1Write_;
     PortReadFn  p2Read_;

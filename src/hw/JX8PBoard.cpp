@@ -25,6 +25,8 @@ void JX8PBoard::wireHardware() {
         [this](uint16_t addr) { return cpuARead(addr); },
         [this](uint16_t addr, uint8_t val) { cpuAWrite(addr, val); }
     );
+    cpuA_.setFastMemory(romA_.data(), 0xC000u, static_cast<uint32_t>(romA_.size()),
+                        workRam_.data(), 0x8000u, static_cast<uint32_t>(workRam_.size()));
     cpuA_.setPort1Callbacks(
         [this]() { return cpuAPort1Read(); },
         [this](uint8_t val, uint8_t ddr) { cpuAPort1Write(val, ddr); }
@@ -42,6 +44,7 @@ void JX8PBoard::wireHardware() {
         [this](uint16_t addr) { return cpuBXDataRead(addr); },
         [this](uint16_t addr, uint8_t val) { cpuBXDataWrite(addr, val); }
     );
+    cpuB_.setFastXData(xram8155_.data(), 0x0000u, static_cast<uint32_t>(xram8155_.size()));
     cpuB_.setPort1Write([this](uint8_t p1) {
         analog_.writeMuxSelect(p1);
     });
@@ -706,37 +709,41 @@ void JX8PBoard::selectProgram(int prog0to95) {
 static constexpr uint32_t kStateMagic = 0x4A583850u;
 static constexpr uint32_t kStateVersion = 1;
 
-std::vector<uint8_t> JX8PBoard::saveState() const {
-    std::vector<uint8_t> blob;
-    blob.reserve(16 + 2048 + 2048 + 6 + 59 + 3);
-
-    auto pushU32 = [&](uint32_t v) {
-        blob.push_back(uint8_t(v & 0xFF));
-        blob.push_back(uint8_t((v >> 8) & 0xFF));
-        blob.push_back(uint8_t((v >> 16) & 0xFF));
-        blob.push_back(uint8_t((v >> 24) & 0xFF));
+void JX8PBoard::saveStateToBuffer(uint8_t* dst) const noexcept {
+    auto writeU32 = [](uint8_t* p, uint32_t v) noexcept {
+        p[0] = uint8_t(v & 0xFF);
+        p[1] = uint8_t((v >> 8) & 0xFF);
+        p[2] = uint8_t((v >> 16) & 0xFF);
+        p[3] = uint8_t((v >> 24) & 0xFF);
     };
+    writeU32(dst + 0, kStateMagic);
+    writeU32(dst + 4, kStateVersion);
+    writeU32(dst + 8, uint32_t(patchRam_.size()));
+    writeU32(dst + 12, uint32_t(cartRam_.size()));
+    std::memcpy(dst + 16, patchRam_.data(), 2048);
+    std::memcpy(dst + 16 + 2048, cartRam_.data(), 2048);
 
-    pushU32(kStateMagic);
-    pushU32(kStateVersion);
-    pushU32(uint32_t(patchRam_.size()));
-    pushU32(uint32_t(cartRam_.size()));
-
-    blob.insert(blob.end(), patchRam_.begin(), patchRam_.end());
-    blob.insert(blob.end(), cartRam_.begin(), cartRam_.end());
-
-    blob.push_back(getActiveBank());
-    blob.push_back(getActiveToneNum());
-    blob.push_back(uint8_t(bendRangeIdx_));
-    blob.push_back(uint8_t((portaOn_ ? 1 : 0) | (internalProtected_ ? 2 : 0) |
-                           (cartridgeInserted_ ? 4 : 0) | (cartridgeProtected_ ? 8 : 0)));
-    blob.push_back(adcValues_[0]);
-    blob.push_back(adcValues_[1]);
-    blob.insert(blob.end(), workRam_.begin() + 0x700, workRam_.begin() + 0x700 + 0x3B);
+    const size_t metaOff = 16 + 2048 + 2048;
+    dst[metaOff + 0] = getActiveBank();
+    dst[metaOff + 1] = getActiveToneNum();
+    dst[metaOff + 2] = uint8_t(bendRangeIdx_);
+    uint8_t flags = portaOn_ ? 1u : 0u;
+    if (internalProtected_) flags |= 2u;
+    if (cartridgeInserted_) flags |= 4u;
+    if (cartridgeProtected_) flags |= 8u;
+    dst[metaOff + 3] = flags;
+    dst[metaOff + 4] = adcValues_[0];
+    dst[metaOff + 5] = adcValues_[1];
+    std::memcpy(dst + metaOff + 6, workRam_.data() + 0x700, 0x3B);
     // Extended tail preserving aftertouch ADC, hold pedal, and bender mod trigger.
-    blob.push_back(adcValues_[3]);
-    blob.push_back(holdPedal_ ? 1 : 0);
-    blob.push_back(modPush_ ? 1 : 0);
+    dst[metaOff + 6 + 0x3B + 0] = adcValues_[3];
+    dst[metaOff + 6 + 0x3B + 1] = holdPedal_ ? 1 : 0;
+    dst[metaOff + 6 + 0x3B + 2] = modPush_ ? 1 : 0;
+}
+
+std::vector<uint8_t> JX8PBoard::saveState() const {
+    std::vector<uint8_t> blob(kSavedStateSize);
+    saveStateToBuffer(blob.data());
     return blob;
 }
 

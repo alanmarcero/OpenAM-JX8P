@@ -306,6 +306,10 @@ private:
         float masterTuneHz = 440.0f;
     };
 
+    struct InternalProgNamesPod {
+        std::array<std::array<char, 16>, 32> formatted{};
+    };
+
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
     void loadBundledPresetBanks();
     bool seedAlanMCartridgeLocked();
@@ -398,6 +402,9 @@ private:
     double pendingEditTapWaitMs_ = 0.0;
     juce::MidiBuffer deferredMidi_; // MIDI from blocks that missed boardMutex_ or had zero samples, played at the next block
     mutable suite::TripleBuffer<JX8PUiSnapshotPod> snapPodBuf_;
+    mutable suite::TripleBuffer<InternalProgNamesPod> internalProgNamesBuf_;
+    mutable std::mutex internalProgNamesReadMutex_;
+    std::atomic<int> currentProgramAtomic_{ 0 };
 
     std::atomic<float> peakL_{ 0.0f };
     std::atomic<float> peakR_{ 0.0f };

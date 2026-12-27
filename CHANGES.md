@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.0.7
+- Switched Windows builds to `ClangCL` (`/O2 /clang:-O3`), added direct ROM/RAM fast-memory pointers on both `HD6303R` and `8031` cores across stacked boards, and made `getCurrentProgram` and `getProgramName` lock-free.
+
 ## 2.0.6
 - Added a 20 px bottom version footer bar (`v2.0.6`) across both collapsed and expanded PG-800 views, positioned cleanly clear of the keybed, PG-800 controls, and bottom-right resize grip.
 

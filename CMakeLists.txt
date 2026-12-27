@@ -42,6 +42,9 @@ set_target_properties(jx8p_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(jx8p_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 if(MSVC)
     target_compile_options(jx8p_core PRIVATE /O2 /fp:precise /W3)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        target_compile_options(jx8p_core PRIVATE /clang:-O3)
+    endif()
 else()
     target_compile_options(jx8p_core PRIVATE
         -iquote "${CMAKE_CURRENT_SOURCE_DIR}"
@@ -159,6 +162,12 @@ if(OPENJX8P_BUILD_PLUGIN)
         JUCE_VST3_CAN_REPLACE_VST2=0
         JUCE_REPORT_APP_USAGE=0
         $<$<BOOL:${JX8P_TRADEMARK_FREE}>:JX8P_TRADEMARK_FREE=1>)
+    if(MSVC)
+        target_compile_options(OpenJX8P PRIVATE /O2 /fp:precise)
+        if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+            target_compile_options(OpenJX8P PRIVATE /clang:-O3)
+        endif()
+    endif()
     if(NOT MSVC)
         target_compile_options(OpenJX8P PRIVATE
             -iquote "${CMAKE_CURRENT_SOURCE_DIR}"

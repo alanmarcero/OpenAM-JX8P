@@ -31,6 +31,11 @@ public:
 
     void loadRom(const uint8_t* data, size_t size);
     void setXDataBus(XDataReadFn r, XDataWriteFn w) { xRead_ = std::move(r); xWrite_ = std::move(w); }
+    void setFastXData(uint8_t* ptr, uint16_t base, uint32_t size) noexcept {
+        fastXData_ = ptr;
+        fastXDataBase_ = base;
+        fastXDataSize_ = size;
+    }
     void setPort1Write(PortWriteFn w) { p1Write_ = std::move(w); }
     void setPort3Callbacks(PortReadFn r, PortWriteFn w) { p3Read_ = std::move(r); p3Write_ = std::move(w); }
     void setUartTxCallback(UartTxFn fn) { uartTxFn_ = std::move(fn); }
@@ -66,6 +71,9 @@ public:
 private:
     XDataReadFn  xRead_;
     XDataWriteFn xWrite_;
+    uint8_t*     fastXData_ = nullptr;
+    uint16_t     fastXDataBase_ = 0;
+    uint32_t     fastXDataSize_ = 0;
     PortWriteFn  p1Write_;
     PortReadFn   p3Read_;
     PortWriteFn  p3Write_;

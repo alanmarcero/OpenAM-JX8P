@@ -434,10 +434,33 @@ int Intel8031::step() {
         // MOVC / MOVX
         case 0x83: ACC = codeByte(uint16_t(PC + ACC)); updateParity(); cyc = 2; break; // MOVC A, @A+PC
         case 0x93: ACC = codeByte(uint16_t(getDPTR() + ACC)); updateParity(); cyc = 2; break; // MOVC A, @A+DPTR
-        case 0xE0: ACC = xRead_ ? xRead_(getDPTR()) : 0xFF; updateParity(); cyc = 2; break;
-        case 0xE2: case 0xE3: { uint16_t ea = uint16_t((uint16_t(P2) << 8) | getR(op & 1)); ACC = xRead_ ? xRead_(ea) : 0xFF; updateParity(); cyc = 2; break; }
-        case 0xF0: if (xWrite_) xWrite_(getDPTR(), ACC); cyc = 2; break;
-        case 0xF2: case 0xF3: { uint16_t ea = uint16_t((uint16_t(P2) << 8) | getR(op & 1)); if (xWrite_) xWrite_(ea, ACC); cyc = 2; break; }
+        case 0xE0: case 0xE2: case 0xE3: {
+            const uint16_t dp = getDPTR();
+            const uint16_t rp = uint16_t((uint16_t(P2) << 8) | getR(op & 1));
+            const uint16_t ea = (op == 0xE0) ? dp : rp;
+            uint8_t val = 0xFF;
+            const bool isFast = (fastXData_ != nullptr && ea >= fastXDataBase_ && uint32_t(ea - fastXDataBase_) < fastXDataSize_);
+            if (isFast)
+                val = fastXData_[ea - fastXDataBase_];
+            if (!isFast && xRead_)
+                val = xRead_(ea);
+            ACC = val;
+            updateParity();
+            cyc = 2;
+            break;
+        }
+        case 0xF0: case 0xF2: case 0xF3: {
+            const uint16_t dp = getDPTR();
+            const uint16_t rp = uint16_t((uint16_t(P2) << 8) | getR(op & 1));
+            const uint16_t ea = (op == 0xF0) ? dp : rp;
+            const bool isFast = (fastXData_ != nullptr && ea >= fastXDataBase_ && uint32_t(ea - fastXDataBase_) < fastXDataSize_);
+            if (isFast)
+                fastXData_[ea - fastXDataBase_] = ACC;
+            if (!isFast && xWrite_)
+                xWrite_(ea, ACC);
+            cyc = 2;
+            break;
+        }
 
         // MUL / DIV / DA / SWAP / CLR A / CPL A
         case 0xA4: { uint16_t p = uint16_t(ACC) * uint16_t(B); ACC = uint8_t(p & 0xFF); B = uint8_t(p >> 8); setCY(false); setOV(B != 0); updateParity(); cyc = 4; break; }

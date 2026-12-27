@@ -7,6 +7,9 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+#include <immintrin.h>
+#endif
 
 namespace {
 
@@ -1385,6 +1388,21 @@ void OpenJX8PProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
     float* outR = buffer.getNumChannels() > 1 ? buffer.getWritePointer(1) : outL;
 
     std::unique_lock<std::mutex> lock(boardMutex_, std::try_to_lock);
+    int retry = 0;
+    while (!lock.owns_lock() && retry < 8) {
+        int spin = 0;
+        while (spin < 64) {
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+            _mm_pause();
+#elif defined(__aarch64__) || defined(_M_ARM64)
+            __asm__ __volatile__("yield" ::: "memory");
+#endif
+            ++spin;
+        }
+        if (lock.try_lock())
+            break;
+        ++retry;
+    }
     if (!lock.owns_lock()) {
         // Bug #3: never leak unconsumed input MIDI back to host output on try_to_lock miss.
         // Keep it for the next block instead, since a dropped note-off leaves the note stuck.
@@ -1506,8 +1524,7 @@ void OpenJX8PProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
 }
 
 int OpenJX8PProcessor::getCurrentProgram() {
-    // Lock-free read via TripleBuffer snapshot (Bug #2).
-    return snapPodBuf_.read().currentProgram;
+    return currentProgramAtomic_.load(std::memory_order_relaxed);
 }
 
 void OpenJX8PProcessor::setCurrentProgram(int index) {
@@ -1574,10 +1591,13 @@ const juce::String OpenJX8PProcessor::getProgramName(int index) {
         return juce::String::formatted("PB-%02d ", slot + 1)
              + juce::String(jx8p::JX8PSysex::toneNameString(bundledBanks_[1].tones[size_t(slot)]));
     }
-    std::lock_guard<std::mutex> lock(boardMutex_);
-    if (board_.hasRoms()) return juce::String(board_.getProgramName(idx));
-    return juce::String::formatted("I-%02d ", slot + 1)
-         + juce::String(jx8p::JX8PSysex::toneNameString(internalSramTones_[size_t(slot)]));
+    std::array<char, 16> cached{};
+    {
+        std::lock_guard<std::mutex> lock(internalProgNamesReadMutex_);
+        cached = internalProgNamesBuf_.read().formatted[size_t(slot)];
+    }
+    cached[15] = '\0';
+    return juce::String(cached.data());
 }
 
 void OpenJX8PProcessor::getStateInformation(juce::MemoryBlock& destData) {
@@ -1585,23 +1605,32 @@ void OpenJX8PProcessor::getStateInformation(juce::MemoryBlock& destData) {
     root.setProperty("version", 3, nullptr);
     root.addChild(apvts.copyState(), -1, nullptr);
 
-    std::vector<uint8_t> hwBlob;
+    std::vector<uint8_t> hwBlob(jx8p::JX8PBoard::kSavedStateSize);
     jx8p::Tone59 editTone{};
+    juce::String romPathSnap;
+    juce::String bankIdSnap;
+    juce::String bankNameSnap;
+    juce::String patchUriSnap;
+    int bankSlotSnap = 0;
     {
         std::lock_guard<std::mutex> lock(boardMutex_);
-        hwBlob = board_.saveState();
+        board_.saveStateToBuffer(hwBlob.data());
         editTone = board_.hasRoms() ? board_.captureEditTone59() : standalone_.currentTone();
-        root.setProperty("romPath", loadedRomPath_, nullptr);
-        root.setProperty("activeBankId", activeBankId_, nullptr);
-        root.setProperty("activeBankName", activeBankName_, nullptr);
-        root.setProperty("activeBankSlot", activeBankSlot_, nullptr);
-        root.setProperty("activePatchUri", activePatchUri_, nullptr);
-        root.setProperty("editorWidth", savedEditorW_.load(std::memory_order_relaxed), nullptr);
-        root.setProperty("editorHeight", savedEditorH_.load(std::memory_order_relaxed), nullptr);
-        root.setProperty("pg800Expanded", pg800Expanded_.load(std::memory_order_relaxed), nullptr);
+        romPathSnap = loadedRomPath_;
+        bankIdSnap = activeBankId_;
+        bankNameSnap = activeBankName_;
+        bankSlotSnap = activeBankSlot_;
+        patchUriSnap = activePatchUri_;
     }
-    if (!hwBlob.empty())
-        root.setProperty("hwStateB64", juce::Base64::toBase64(hwBlob.data(), hwBlob.size()), nullptr);
+    root.setProperty("romPath", romPathSnap, nullptr);
+    root.setProperty("activeBankId", bankIdSnap, nullptr);
+    root.setProperty("activeBankName", bankNameSnap, nullptr);
+    root.setProperty("activeBankSlot", bankSlotSnap, nullptr);
+    root.setProperty("activePatchUri", patchUriSnap, nullptr);
+    root.setProperty("editorWidth", savedEditorW_.load(std::memory_order_relaxed), nullptr);
+    root.setProperty("editorHeight", savedEditorH_.load(std::memory_order_relaxed), nullptr);
+    root.setProperty("pg800Expanded", pg800Expanded_.load(std::memory_order_relaxed), nullptr);
+    root.setProperty("hwStateB64", juce::Base64::toBase64(hwBlob.data(), hwBlob.size()), nullptr);
     root.setProperty("editTone59B64", juce::Base64::toBase64(editTone.data(), editTone.size()), nullptr);
 
     midiCc_.writeState(root);
@@ -2528,6 +2557,33 @@ void OpenJX8PProcessor::refreshSnapshotLocked() {
     if (s.activeBank == 3) curProg = 32 + int(s.activeToneNum & 0x1F);
     if (s.activeBank == 1) curProg = 64 + int(s.activeToneNum & 0x1F);
     s.currentProgram = curProg;
+    currentProgramAtomic_.store(curProg, std::memory_order_relaxed);
+    auto& ipn = internalProgNamesBuf_.writeSlot();
+    size_t slotIdx = 0;
+    while (slotIdx < 32u) {
+        char raw10[11]{};
+        size_t ch = 0;
+        while (ch < 10u) {
+            const uint8_t romByte = board_.patchRam()[0x060u + slotIdx * 0x3Bu + ch];
+            const uint8_t sramByte = internalSramTones_[slotIdx][ch];
+            const uint8_t c = (useRom ? romByte : sramByte) & 0x7Fu;
+            const char printable = static_cast<char>(c);
+            raw10[ch] = (c >= 0x20u && c <= 0x7Eu) ? printable : ' ';
+            ++ch;
+        }
+        raw10[10] = '\0';
+        size_t start = 0;
+        size_t end = 10;
+        if (!useRom) {
+            while (end > 0 && raw10[end - 1] == ' ') --end;
+            while (start < end && raw10[start] == ' ') ++start;
+        }
+        raw10[end] = '\0';
+        std::snprintf(ipn.formatted[slotIdx].data(), ipn.formatted[slotIdx].size(),
+                      "I-%02d %s", static_cast<int>(slotIdx) + 1, raw10 + start);
+        ++slotIdx;
+    }
+    internalProgNamesBuf_.publish();
     copyCString(s.activeBankId, activeBankId_.toRawUTF8());
     copyCString(s.activeBankName, activeBankName_.toRawUTF8());
     copyCString(s.activePatchUri, activePatchUri_.toRawUTF8());

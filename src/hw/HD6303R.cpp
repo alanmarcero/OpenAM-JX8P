@@ -41,7 +41,9 @@ void HD6303R::reset() {
     ramcr_ = 0xC0;
     irq1Pending_ = false;
 
-    PC = extRead_ ? readWord(0xFFFE) : 0xC000;
+    PC = 0xC000;
+    if (extRead_ || fastRom_ != nullptr)
+        PC = readWord(0xFFFE);
 }
 
 void HD6303R::queueSciRx(uint8_t byte) {
@@ -104,7 +106,13 @@ uint8_t HD6303R::readByte(uint16_t addr) {
     if (addr >= 0x0080 && addr <= 0x00FF) {
         return internalRam[addr - 0x0080];
     }
-    return extRead_ ? extRead_(addr) : 0xFF;
+    if (fastRom_ != nullptr && addr >= fastRomBase_ && uint32_t(addr - fastRomBase_) < fastRomSize_)
+        return fastRom_[addr - fastRomBase_];
+    if (fastRam_ != nullptr && addr >= fastRamBase_ && uint32_t(addr - fastRamBase_) < fastRamSize_)
+        return fastRam_[addr - fastRamBase_];
+    if (!extRead_)
+        return 0xFF;
+    return extRead_(addr);
 }
 
 void HD6303R::writeByte(uint16_t addr, uint8_t val) {
@@ -176,6 +184,12 @@ void HD6303R::writeByte(uint16_t addr, uint8_t val) {
         internalRam[addr - 0x0080] = val;
         return;
     }
+    if (fastRam_ != nullptr && addr >= fastRamBase_ && uint32_t(addr - fastRamBase_) < fastRamSize_) {
+        fastRam_[addr - fastRamBase_] = val;
+        return;
+    }
+    if (fastRom_ != nullptr && addr >= fastRomBase_ && uint32_t(addr - fastRomBase_) < fastRomSize_)
+        return;
     if (extWrite_) extWrite_(addr, val);
 }
 

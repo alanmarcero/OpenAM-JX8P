@@ -180,7 +180,9 @@ public:
     void selectProgram(int prog0to95);
 
     // ---- Serialization (DAW state & session recall) ----
+    static constexpr size_t kSavedStateSize = 16 + 2048 + 2048 + 6 + 59 + 3;
     std::vector<uint8_t> saveState() const;
+    void saveStateToBuffer(uint8_t* dst) const noexcept;
     bool loadState(const uint8_t* data, size_t size);
 
     // ---- Hardware Subsystems (for inspection & unit tests) ----
