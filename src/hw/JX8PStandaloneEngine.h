@@ -10,15 +10,21 @@
 
 namespace jx8p {
 
-// Pure C++17 standalone voice engine driving real JX8PAnalog 6-voice silicon directly
-// from any 59-byte JX-8P tone when proprietary firmware EPROMs are not loaded.
+// Pure C++17 standalone voice engine driving 4x6 (24-voice) JX8PAnalog silicon banks
+// directly from any 59-byte JX-8P tone when proprietary firmware EPROMs are not loaded.
 class JX8PStandaloneEngine {
 public:
+    static constexpr int kVoicesPerBank = 6;
+    static constexpr int kNumBanks = 4;
+    static constexpr int kMaxVoices = kNumBanks * kVoicesPerBank;
+
     JX8PStandaloneEngine();
 
     void reset();
     void setSampleRate(double sr);
     double getSampleRate() const noexcept { return sampleRate_; }
+    void setPolyphonyLimit(int limit) noexcept;
+    int  getPolyphonyLimit() const noexcept { return polyphonyLimit_; }
 
     void loadTone59(const Tone59& tone, uint8_t bank0to3 = 2, uint8_t slot0to31 = 0);
     const Tone59& currentTone() const noexcept { return tone_; }
@@ -75,11 +81,14 @@ public:
     // Audio rendering through real JX8PAnalog silicon
     void processAudio(float* outL, float* outR, int numSamples, float masterGain = 1.0f);
 
-    // Authentic 16-char VFD readout and 6 hardware LED states
+    // Authentic 16-char VFD readout, 6 hardware LED states, and 24-voice telemetry
     std::string getVfdText() const;
     JX8PBoard::PanelLeds getPanelLeds() const noexcept;
-    const JX8PAnalog& analog() const noexcept { return analog_; }
-    JX8PAnalog& analogMut() noexcept { return analog_; }
+    const JX8PAnalog& analog() const noexcept { return banks_[0]; }
+    JX8PAnalog& analogMut() noexcept { return banks_[0]; }
+    const JX8PAnalog& analogBank(int bankIndex) const noexcept;
+    JX8PAnalog::VoiceTelemetry getVoiceTelemetry(int voice) const noexcept;
+    int activeVoiceCount() const noexcept;
 
 private:
     enum class EnvStage : uint8_t { Idle = 0, Attack, Decay, Sustain, Release };
@@ -106,7 +115,8 @@ private:
     };
 
     void pushStaticToneRegisters();
-    void writeSh(uint8_t muxChan, uint16_t val12);
+    void writeSh(int bank, uint8_t muxChan, uint16_t val12);
+    void writeGlobalSh(uint8_t muxChan, uint16_t val12);
     void writeVoicePit(int voice, int dco, double freqHz, double dcoClkHz);
     void triggerVoice(int idx, int midiNote, float vel01, float detuneCents, bool retriggerEnv);
     int  allocatePolyVoice(int midiNote, bool reuseSameNote);
@@ -117,13 +127,15 @@ private:
     static double envKeyFollowScale(int midiNote, int kfStep) noexcept;
     static float rate7ToSeconds(uint8_t val7, bool isAttack) noexcept;
 
-    JX8PAnalog analog_;
+    std::array<JX8PAnalog, kNumBanks> banks_{};
+    std::array<bool, kNumBanks> bankActive_{ { true, false, false, false } };
     Tone59 tone_{};
     double sampleRate_ = 48000.0;
+    int polyphonyLimit_ = kMaxVoices;
 
-    std::array<Voice, 6> voices_{};
-    std::array<int, 16> monoNoteStack_{};
-    std::array<int, 16> monoVelStack_{};
+    std::array<Voice, kMaxVoices> voices_{};
+    std::array<int, 32> monoNoteStack_{};
+    std::array<int, 32> monoVelStack_{};
     int monoStackSize_ = 0;
     uint64_t voiceAgeCounter_ = 0;
     int nextPolyRobin_ = 0;

@@ -1,9 +1,9 @@
 # OpenAM-JX8P
 
-Cross-platform JUCE 8 emulator of the **1985 JX-8P** 6-voice dual-CPU programmable analog polyphonic synthesizer and **May 1985 PG-800** hardware programmer with an integrated multi-voice **Analog Unison** stage, packaged as **VST3**, **AU** (macOS Universal), **LV2** (Linux), **CLAP**, and **Standalone**.
+Cross-platform JUCE 8 emulator of the **1985 JX-8P** dual-CPU programmable analog polyphonic synthesizer (expanded to **24-voice polyphony** in both Standalone Silicon and Hardware ROM modes) and **May 1985 PG-800** hardware programmer with an integrated multi-voice **Analog Unison** stage, packaged as **VST3**, **AU** (macOS Universal), **LV2** (Linux), **CLAP**, and **Standalone**.
 
-- **Ready to play on cold boot (Zero ROMs required):** Ships with **664 verified JX-8P SysEx presets** (**`Alan M Bank A`** — 32 curated JP-08 patches by Alan Marcero — plus 632 open-web 1985 presets) driven directly through the real 6-voice `JX8PAnalog` silicon (`4x 8253` DCOs, `IR3R05` 4-pole OTA VCF/VCA, 4-step RC HPF, and `MN3009` + `MN3101` stereo BBD chorus) via the pure C++17 `JX8PStandaloneEngine`.
-- **Optional BYOR Dual-CPU Hardware Emulation:** Load your own legally dumped JX-8P v2.1 EPROMs (`jx8p21a.rom` + `jx8-21b.rom`) to boot both original microcontrollers (`Hitachi HD6303R` CPU A + `Intel 8031` CPU B) in lockstep at 1.0 MHz.
+- **Ready to play on cold boot (Zero ROMs required):** Ships with **664 verified JX-8P SysEx presets** (**`Alan M Bank A`** — 32 curated JP-08 patches by Alan Marcero — plus 632 open-web 1985 presets) driven directly through 4x 6-voice (**24-voice**) `JX8PAnalog` silicon banks (`8253` DCOs, `IR3R05` 4-pole OTA VCF/VCA, shared 4-step RC HPF, and `MN3009` + `MN3101` stereo BBD chorus) via the pure C++17 `JX8PStandaloneEngine`.
+- **Optional BYOR Dual-CPU Hardware Emulation (24 Voices):** Load your own legally dumped JX-8P v2.1 EPROMs (`jx8p21a.rom` + `jx8-21b.rom`) to run up to 4 synchronized 6-voice dual-CPU boards (`Hitachi HD6303R` CPU A + `Intel 8031` CPU B at 1.0 MHz, sleeping expansion boards when idle for minimal CPU overhead).
 - **Analog Unison Ensemble:** Zero-allocation 2–12 voice stereo Analog Unison module on the upper pewter deck (`Classic`, `Analog 60%`, and `Analog Full` modes, `0–50 ct` detune, `0–100%` concave equal-power stereo spread, ZDF fundamental low-end Body anchor, and per-card Vintage drift via right-click on the mode switch).
 
 *Unofficial preservation project: unaffiliated with, endorsed by, or supported by any hardware manufacturer.*
@@ -58,9 +58,9 @@ Auto-discovered search paths:
 
 | Subsystem | Implementation |
 |---|---|
-| Dual-CPU Core (`BYOR`) | `HD6303R` @ 1.0 MHz (`src/hw/HD6303R.{h,cpp}`) + `Intel 8031` @ 12.0 MHz (`src/hw/Intel8031.{h,cpp}`), lock-free fixed ring buffers, `uPD7001` ADC, `FIP16A5` VFD, bit-banged PG-800 serial |
-| Standalone Voice Engine | `JX8PStandaloneEngine` (`src/hw/JX8PStandaloneEngine.{h,cpp}`): all 6 Key Assign modes, dual ADSR with Manual p. 14 Key Follow (`1/2/3`), Velocity Dynamics (`OFF/1/2/3`), mutually-exclusive Aftertouch, driving real `JX8PAnalog` registers |
-| 6-Voice Analog Silicon | `JX8PAnalog` (`src/hw/JX8PAnalog.{h,cpp}`): 12 PolyBLEP DCOs + LFSR noise, `SYNC 1`, `SYNC 2` (`SYNC 1 + XMOD`), `XMOD`, 4-step IC50/IC58 HPF (`Y0` bass-boost shelf + `72.1 / 225.8 / 720.5 Hz`), 4-pole ZDF `IR3R05` OTA VCF/VCA, stereo `MN3009` + `MN3101` BBD Chorus (`OFF / I / II`) |
+| Dual-CPU Core (`BYOR`) | 4x synchronized 6-voice boards (24 voices total; expansion boards sleep when idle): `HD6303R` @ 1.0 MHz (`src/hw/HD6303R.{h,cpp}`) + `Intel 8031` @ 12.0 MHz (`src/hw/Intel8031.{h,cpp}`), lock-free fixed ring buffers, `uPD7001` ADC, `FIP16A5` VFD, bit-banged PG-800 serial |
+| Standalone Voice Engine | `JX8PStandaloneEngine` (`src/hw/JX8PStandaloneEngine.{h,cpp}`): 24-voice polyphony (12-note Unison pairs), all 6 Key Assign modes, dual ADSR with Manual p. 14 Key Follow (`1/2/3`), Velocity Dynamics (`OFF/1/2/3`), mutually-exclusive Aftertouch, driving 4x 6-voice `JX8PAnalog` banks |
+| Analog Silicon Banks | `JX8PAnalog` (`src/hw/JX8PAnalog.{h,cpp}`): 6 voices per bank (4 banks = 24 voices / 48 PolyBLEP DCOs + LFSR noise), `SYNC 1`, `SYNC 2` (`SYNC 1 + XMOD`), `XMOD`, shared 4-step IC50/IC58 HPF (`Y0` bass-boost shelf + `72.1 / 225.8 / 720.5 Hz`), 4-pole ZDF `IR3R05` OTA VCF/VCA, shared stereo `MN3009` + `MN3101` BBD Chorus (`OFF / I / II`) |
 | SysEx Codec | `JX8PSysex` (`src/hw/JX8PSysex.{h,cpp}`): multi-frame Level 1 APR (`67 B`), PGR (`11 B`), 32-patch Bank (`2,496 B`), Level 2 APR/IPR, and `.mid` SMF extraction |
 
 See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) and [`docs/SYSEX.md`](docs/SYSEX.md) for hardware maps and SysEx details.

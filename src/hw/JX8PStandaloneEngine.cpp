@@ -48,8 +48,12 @@ JX8PStandaloneEngine::JX8PStandaloneEngine() {
 }
 
 void JX8PStandaloneEngine::reset() {
-    analog_.reset();
-    analog_.setSampleRate(sampleRate_);
+    for (int b = 0; b < kNumBanks; ++b) {
+        banks_[size_t(b)].reset();
+        banks_[size_t(b)].setSampleRate(sampleRate_);
+        banks_[size_t(b)].seedBankVariance(b);
+    }
+    bankActive_ = { true, false, false, false };
     for (auto& v : voices_) v = Voice{};
     monoStackSize_ = 0;
     voiceAgeCounter_ = 0;
@@ -64,13 +68,35 @@ void JX8PStandaloneEngine::reset() {
     editDisplayHoldSec_ = 0.0;
     ledBlinkPhaseSec_ = 0.0;
     controlLeft_ = 0;
+    noteEventPending_ = false;
     pushStaticToneRegisters();
 }
 
 void JX8PStandaloneEngine::setSampleRate(double sr) {
     if (sr <= 8000.0 || sr > 384000.0) return;
     sampleRate_ = sr;
-    analog_.setSampleRate(sr);
+    for (auto& bank : banks_) bank.setSampleRate(sr);
+}
+
+void JX8PStandaloneEngine::setPolyphonyLimit(int limit) noexcept {
+    polyphonyLimit_ = (limit <= 0) ? kMaxVoices : std::clamp(limit, 1, kMaxVoices);
+}
+
+const JX8PAnalog& JX8PStandaloneEngine::analogBank(int bankIndex) const noexcept {
+    return banks_[size_t(std::clamp(bankIndex, 0, kNumBanks - 1))];
+}
+
+JX8PAnalog::VoiceTelemetry JX8PStandaloneEngine::getVoiceTelemetry(int voice) const noexcept {
+    if (voice < 0 || voice >= kMaxVoices) return {};
+    return banks_[size_t(voice / kVoicesPerBank)].getVoiceTelemetry(voice % kVoicesPerBank);
+}
+
+int JX8PStandaloneEngine::activeVoiceCount() const noexcept {
+    int count = 0;
+    for (const auto& v : voices_) {
+        if (v.active) ++count;
+    }
+    return count;
 }
 
 void JX8PStandaloneEngine::loadTone59(const Tone59& tone, uint8_t bank0to3, uint8_t slot0to31) {
@@ -180,23 +206,32 @@ void JX8PStandaloneEngine::setBankAndSlot(uint8_t bank0to3, uint8_t slot0to31) n
     activeToneNum_ = slot0to31 & 0x1Fu;
 }
 
-void JX8PStandaloneEngine::writeSh(uint8_t muxChan, uint16_t val12) {
+void JX8PStandaloneEngine::writeSh(int bank, uint8_t muxChan, uint16_t val12) {
+    if (bank < 0 || bank >= kNumBanks) return;
     const uint16_t clamped = std::min<uint16_t>(val12, 0x0FFFu);
-    analog_.writeMuxSelect(muxChan);
-    analog_.writeDac12(uint8_t((clamped & 0x0Fu) << 4), uint8_t(clamped >> 4));
-    analog_.writeShStrobe(true);
-    analog_.writeShStrobe(false);
+    auto& an = banks_[size_t(bank)];
+    an.writeMuxSelect(muxChan);
+    an.writeDac12(uint8_t((clamped & 0x0Fu) << 4), uint8_t(clamped >> 4));
+    an.writeShStrobe(true);
+    an.writeShStrobe(false);
+}
+
+void JX8PStandaloneEngine::writeGlobalSh(uint8_t muxChan, uint16_t val12) {
+    for (int b = 0; b < kNumBanks; ++b) writeSh(b, muxChan, val12);
 }
 
 void JX8PStandaloneEngine::writeVoicePit(int voice, int dco, double freqHz, double dcoClkHz) {
-    if (voice < 0 || voice >= 6) return;
+    if (voice < 0 || voice >= kMaxVoices) return;
     const double safeHz = std::clamp(freqHz, 8.0, sampleRate_ * 0.44);
     const int div = std::clamp(int(std::lround(dcoClkHz / safeHz)), 2, 65535);
-    const int chip = (dco == 0 ? 0 : 2) + (voice >= 3 ? 1 : 0);
-    const uint8_t ch = uint8_t(voice % 3);
-    analog_.write8253(chip, 3u, uint8_t((ch << 6) | 0x36u));
-    analog_.write8253(chip, ch, uint8_t(div & 0xFF));
-    analog_.write8253(chip, ch, uint8_t((div >> 8) & 0xFF));
+    const int bank = voice / kVoicesPerBank;
+    const int slot = voice % kVoicesPerBank;
+    const int chip = (dco == 0 ? 0 : 2) + (slot >= 3 ? 1 : 0);
+    const uint8_t ch = uint8_t(slot % 3);
+    auto& an = banks_[size_t(bank)];
+    an.write8253(chip, 3u, uint8_t((ch << 6) | 0x36u));
+    an.write8253(chip, ch, uint8_t(div & 0xFF));
+    an.write8253(chip, ch, uint8_t((div >> 8) & 0xFF));
 }
 
 void JX8PStandaloneEngine::pushStaticToneRegisters() {
@@ -212,26 +247,29 @@ void JX8PStandaloneEngine::pushStaticToneRegisters() {
     const uint8_t portB = uint8_t(xmodStepToPortBBits(xmodStep) | ((hpfStep & 3) << 4) | chorusStepToPortBBits(chorStep));
     const uint8_t portC = uint8_t(waveStepToPortCBits(dco1Wave) | (waveStepToPortCBits(dco2Wave) << 3));
 
-    analog_.write8155(1, portA);
-    analog_.write8155(2, portB);
-    analog_.write8155(3, portC);
-    analog_.write8155(4, uint8_t(kDco2SwallowCount)); // fine tune is folded into the PIT divider
-    analog_.write8155(5, 0xC0u);
-
     // DCO1/DCO2 saw-vs-pulse selector DACs (0x800 selects Pulse; != 0x800 selects Saw)
     const uint16_t dco1Dac = (dco1Wave == 2) ? 0x800u : 0x400u;
     const uint16_t dco2Dac = (dco2Wave == 2) ? 0x800u : 0x400u;
-    for (int v = 0; v < 6; ++v) {
-        writeSh(uint8_t(0xC0 + v), dco1Dac);
-        writeSh(uint8_t(0xC8 + v), dco2Dac);
+
+    for (int b = 0; b < kNumBanks; ++b) {
+        auto& an = banks_[size_t(b)];
+        an.write8155(1, portA);
+        an.write8155(2, portB);
+        an.write8155(3, portC);
+        an.write8155(4, uint8_t(kDco2SwallowCount)); // fine tune is folded into the PIT divider
+        an.write8155(5, 0xC0u);
+        for (int v = 0; v < kVoicesPerBank; ++v) {
+            writeSh(b, uint8_t(0xC0 + v), dco1Dac);
+            writeSh(b, uint8_t(0xC8 + v), dco2Dac);
+        }
     }
 
     const uint16_t mix1 = uint16_t(std::lround((float(tone_[28]) / 127.0f) * 4095.0f));
     const uint16_t res  = uint16_t(std::lround((float(tone_[35]) / 127.0f) * 4095.0f));
     const uint16_t vcaL = uint16_t(std::lround((float(tone_[41]) / 127.0f) * 4095.0f));
-    writeSh(0xD6u, mix1);
-    writeSh(0xD7u, res);
-    writeSh(0xE7u, uint16_t(4095u - vcaL)); // Active-low VCA level
+    writeGlobalSh(0xD6u, mix1);
+    writeGlobalSh(0xD7u, res);
+    writeGlobalSh(0xE7u, uint16_t(4095u - vcaL)); // Active-low VCA level
 }
 
 static float lerpCurveByte(float x, float x0, float y0, float x1, float y1) noexcept {
@@ -278,7 +316,7 @@ float JX8PStandaloneEngine::evaluateEnvSource(const Voice& v, int modeStep) cons
 
 void JX8PStandaloneEngine::triggerVoice(int idx, int midiNote, float vel01,
                                         float detuneCents, bool retriggerEnv) {
-    if (idx < 0 || idx >= 6) return;
+    if (idx < 0 || idx >= kMaxVoices) return;
     auto& v = voices_[size_t(idx)];
     const bool wasActive = v.active;
     v.active = true;
@@ -306,16 +344,23 @@ void JX8PStandaloneEngine::triggerVoice(int idx, int midiNote, float vel01,
 }
 
 int JX8PStandaloneEngine::allocatePolyVoice(int midiNote, bool reuseSameNote) {
+    const int limit = std::clamp(polyphonyLimit_, 1, kMaxVoices);
     if (reuseSameNote) {
-        for (int i = 0; i < 6; ++i) {
+        for (int i = 0; i < limit; ++i) {
             if (voices_[size_t(i)].active && voices_[size_t(i)].note == midiNote) return i;
         }
     }
-    for (int step = 0; step < 6; ++step) {
-        const int idx = (nextPolyRobin_ + step) % 6;
-        if (!voices_[size_t(idx)].active) {
-            nextPolyRobin_ = (idx + 1) % 6;
-            return idx;
+    // Pack bank 0 first so <=6 voices keep expansion banks 1..3 idle, spilling up to 24 voices seamlessly.
+    for (int b = 0; b < kNumBanks; ++b) {
+        const int base = b * kVoicesPerBank;
+        if (base >= limit) break;
+        const int count = std::min(kVoicesPerBank, limit - base);
+        for (int step = 0; step < count; ++step) {
+            const int idx = base + ((nextPolyRobin_ + step) % count);
+            if (!voices_[size_t(idx)].active) {
+                nextPolyRobin_ = (idx + 1) % kVoicesPerBank;
+                return idx;
+            }
         }
     }
     // Prefer oldest releasing voice, otherwise oldest active voice
@@ -323,7 +368,7 @@ int JX8PStandaloneEngine::allocatePolyVoice(int midiNote, bool reuseSameNote) {
     uint64_t oldestRelAge = UINT64_MAX;
     int bestAny = 0;
     uint64_t oldestAnyAge = UINT64_MAX;
-    for (int i = 0; i < 6; ++i) {
+    for (int i = 0; i < limit; ++i) {
         const auto& v = voices_[size_t(i)];
         if (!v.gate && v.age < oldestRelAge) {
             oldestRelAge = v.age;
@@ -335,7 +380,7 @@ int JX8PStandaloneEngine::allocatePolyVoice(int midiNote, bool reuseSameNote) {
         }
     }
     const int chosen = (bestRelease >= 0) ? bestRelease : bestAny;
-    nextPolyRobin_ = (chosen + 1) % 6;
+    nextPolyRobin_ = (chosen + 1) % kVoicesPerBank;
     return chosen;
 }
 
@@ -358,7 +403,7 @@ void JX8PStandaloneEngine::noteOn(int midiNote, int velocity) {
         }
         const bool retrigger = (keyAssignMode_ == 2) || !hadNotes;
         triggerVoice(0, note, vel01, 0.0f, retrigger);
-        for (int i = 1; i < 6; ++i) {
+        for (int i = 1; i < kMaxVoices; ++i) {
             voices_[size_t(i)].gate = false;
             voices_[size_t(i)].heldByPedal = false;
             if (voices_[size_t(i)].env2.stage != EnvStage::Idle) {
@@ -369,33 +414,42 @@ void JX8PStandaloneEngine::noteOn(int midiNote, int velocity) {
         return;
     }
 
-    // Unison-1 (mode 1) & Unison-2 (mode 4): 2 voices per note -> 3 pairs (0/1, 2/3, 4/5)
+    // Unison-1 (mode 1) & Unison-2 (mode 4): 2 voices per note -> up to 12 pairs (24 voices)
     if (keyAssignMode_ == 1 || keyAssignMode_ == 4) {
         const float spreadCents = 4.0f + (float(unisonDetune_) / 127.0f) * 32.0f;
+        const int numPairs = std::max(1, std::clamp(polyphonyLimit_, 2, kMaxVoices) / 2);
         int chosenPair = -1;
-        for (int p = 0; p < 3; ++p) {
+        for (int p = 0; p < numPairs; ++p) {
             if (keyAssignMode_ == 4 && voices_[size_t(p * 2)].active && voices_[size_t(p * 2)].note == note) {
                 chosenPair = p;
                 break;
             }
         }
         if (chosenPair < 0) {
-            for (int p = 0; p < 3; ++p) {
-                if (!voices_[size_t(p * 2)].active) {
+            for (int p = 0; p < numPairs; ++p) {
+                if (!voices_[size_t(p * 2)].active && !voices_[size_t(p * 2 + 1)].active) {
                     chosenPair = p;
                     break;
                 }
             }
         }
         if (chosenPair < 0) {
-            uint64_t oldest = UINT64_MAX;
-            chosenPair = 0;
-            for (int p = 0; p < 3; ++p) {
-                if (voices_[size_t(p * 2)].age < oldest) {
-                    oldest = voices_[size_t(p * 2)].age;
-                    chosenPair = p;
+            uint64_t oldestRel = UINT64_MAX;
+            uint64_t oldestAny = UINT64_MAX;
+            int bestRel = -1;
+            int bestAny = 0;
+            for (int p = 0; p < numPairs; ++p) {
+                const auto& v = voices_[size_t(p * 2)];
+                if (!v.gate && v.age < oldestRel) {
+                    oldestRel = v.age;
+                    bestRel = p;
+                }
+                if (v.age < oldestAny) {
+                    oldestAny = v.age;
+                    bestAny = p;
                 }
             }
+            chosenPair = (bestRel >= 0) ? bestRel : bestAny;
         }
         const bool retrigger = (keyAssignMode_ == 1) || !voices_[size_t(chosenPair * 2)].gate;
         triggerVoice(chosenPair * 2,     note, vel01, -spreadCents * 0.5f, retrigger);
@@ -455,14 +509,14 @@ void JX8PStandaloneEngine::noteOff(int midiNote) {
 void JX8PStandaloneEngine::allNotesOff() {
     monoStackSize_ = 0;
     holdPedal_ = false;
-    for (int i = 0; i < 6; ++i) {
+    for (int i = 0; i < kMaxVoices; ++i) {
         voices_[size_t(i)].gate = false;
         voices_[size_t(i)].heldByPedal = false;
         voices_[size_t(i)].active = false;
         voices_[size_t(i)].env1 = AdsrState{};
         voices_[size_t(i)].env2 = AdsrState{};
         voices_[size_t(i)].gateSmooth = 0.0f;
-        writeSh(uint8_t(0xE0 + i), 0u);
+        writeSh(i / kVoicesPerBank, uint8_t(0xE0 + (i % kVoicesPerBank)), 0u);
     }
 }
 
@@ -544,7 +598,7 @@ void JX8PStandaloneEngine::stepControlTick(double dtSec) {
 
     // Master Volume * Aftertouch Volume -> S&H 0xE6 (0x800 nominal unity, up to 0xFFF with AT Vol)
     const float masterNorm = std::clamp(midiVolume_ * (0.5f + 0.5f * atVol), 0.0f, 1.0f);
-    writeSh(0xE6u, uint16_t(std::lround(masterNorm * 4095.0f)));
+    writeSh(0, 0xE6u, uint16_t(std::lround(masterNorm * 4095.0f)));
 
     // Tone parameters
     const int dco1Range = (tone_[11] >> 5) & 3;
@@ -617,10 +671,12 @@ void JX8PStandaloneEngine::stepControlTick(double dtSec) {
     const double portaSec = 0.005 + double(portaTime_) * double(portaTime_) * 1.4;
     const double portaAlpha = portaOn_ ? (1.0 - std::exp(-dtSec / portaSec)) : 1.0;
 
-    for (int i = 0; i < 6; ++i) {
+    for (int i = 0; i < kMaxVoices; ++i) {
+        const int bank = i / kVoicesPerBank;
+        const int slot = i % kVoicesPerBank;
         auto& v = voices_[size_t(i)];
         if (!v.active) {
-            writeSh(uint8_t(0xE0 + i), 0u);
+            writeSh(bank, uint8_t(0xE0 + slot), 0u);
             continue;
         }
 
@@ -643,7 +699,7 @@ void JX8PStandaloneEngine::stepControlTick(double dtSec) {
         const float vcaOut = std::clamp(vcaEnvRaw * velocityScale(v.velocity, vcaDynStep), 0.0f, 1.0f);
         if (!v.gate && vcaOut < 1.5e-5f && v.env2.stage == EnvStage::Idle) {
             v.active = false;
-            writeSh(uint8_t(0xE0 + i), 0u);
+            writeSh(bank, uint8_t(0xE0 + slot), 0u);
             continue;
         }
 
@@ -667,7 +723,7 @@ void JX8PStandaloneEngine::stepControlTick(double dtSec) {
         // DCO2 Mixer modulation
         const float mixEnvVal = evaluateEnvSource(v, mixEnvMode) * velocityScale(v.velocity, mixDynStep);
         const float mix2Out = std::clamp(mix2Base + mixEnvVal * mixEnvAmt * 0.65f, 0.0f, 1.0f);
-        writeSh(uint8_t(0xD0 + i), uint16_t(std::lround(mix2Out * 4095.0f)));
+        writeSh(bank, uint8_t(0xD0 + slot), uint16_t(std::lround(mix2Out * 4095.0f)));
 
         // VCF Cutoff CV matches CPU B (jx8-21b.rom 0x14EC..0x1580): 32 codes/step, C2 key-follow anchor, 320 codes/oct at KEY 83.
         const float vcfEnvVal = evaluateEnvSource(v, vcfEnvMode) * velocityScale(v.velocity, vcfDynStep);
@@ -677,8 +733,8 @@ void JX8PStandaloneEngine::stepControlTick(double dtSec) {
             + 1016.0f * atBrill);
         const float afterLfo = std::clamp(baseAndKey + float(lfoVoice) * (191.0f / 16.0f) * float(tone_[36]), 0.0f, 4095.0f);
         const float vcfDac = std::clamp(afterLfo + vcfEnvVal * 31.875f * float(tone_[37]), 0.0f, 4095.0f);
-        writeSh(uint8_t(0xD8 + i), uint16_t(std::lround(vcfDac)));
-        writeSh(uint8_t(0xE0 + i), uint16_t(std::lround(vcaOut * 4095.0f)));
+        writeSh(bank, uint8_t(0xD8 + slot), uint16_t(std::lround(vcfDac)));
+        writeSh(bank, uint8_t(0xE0 + slot), uint16_t(std::lround(vcaOut * 4095.0f)));
     }
 }
 
@@ -691,14 +747,23 @@ void JX8PStandaloneEngine::processAudio(float* outL, float* outR, int numSamples
         // A note event starts a new tick at its own sample. That tick steps the time since the last tick.
         if (controlLeft_ == 0 || noteEventPending_) {
             stepControlTick(double(kControlBlock - controlLeft_) / sampleRate_);
+            for (int b = 1; b < kNumBanks; ++b) {
+                const bool activeNow = banks_[size_t(b)].hasActiveOutput();
+                if (activeNow && !bankActive_[size_t(b)]) banks_[size_t(b)].syncGlobalsFrom(banks_[0]);
+                bankActive_[size_t(b)] = activeNow;
+            }
             controlLeft_ = kControlBlock;
             noteEventPending_ = false;
         }
         const int n = std::min(controlLeft_, numSamples - pos);
         for (int s = 0; s < n; ++s) {
+            float voiceSum = banks_[0].renderVoiceSum();
+            if (bankActive_[1]) voiceSum += banks_[1].renderVoiceSum();
+            if (bankActive_[2]) voiceSum += banks_[2].renderVoiceSum();
+            if (bankActive_[3]) voiceSum += banks_[3].renderVoiceSum();
             float l = 0.0f;
             float r = 0.0f;
-            analog_.renderSample(l, r);
+            banks_[0].renderPostMix(voiceSum, l, r);
             outL[pos + s] = std::clamp(l * masterGain, -1.0f, 1.0f);
             if (outR != nullptr && outR != outL) {
                 outR[pos + s] = std::clamp(r * masterGain, -1.0f, 1.0f);

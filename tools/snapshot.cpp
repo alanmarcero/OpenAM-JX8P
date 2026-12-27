@@ -1146,6 +1146,56 @@ int runComprehensiveTests() {
                     int(snap.params[23]), fwKeyAssign);
         check(snap.params[23] == 45 && fwKeyAssign == 0,
               "ROM: the firmware keeps the last VCF Cutoff and Key Assign values after an automation flood");
+
+        // ROM mode 24-voice polyphony across 4 synchronized JX8PBoard instances:
+        // 1 voice stays on board 0 (boards 1..3 idle), 24 simultaneous notes engage all 24 voices,
+        // and Note Offs silence all 24 voices cleanly.
+        proc.initPatch();
+        proc.sendPg800Param(23, 110); // VCF open
+        proc.sendPg800Param(32, 16);  // Chorus off
+        proc.sendPg800Param(41, 0);   // ENV2 instant attack
+        proc.sendPg800Param(43, 127); // ENV2 full sustain
+        proc.sendPg800Param(44, 10);  // ENV2 short release
+        proc.sendPg800Param(47, 96);  // VCA mode = ENV2
+        pump(300);
+
+        juce::MidiBuffer oneOn;
+        oneOn.addEvent(juce::MidiMessage::noteOn(1, 60, juce::uint8(108)), 0);
+        const float romOnePeak = pumpBlocksPeak(proc, 40, &oneOn);
+        const auto oneSnap = proc.getUiSnapshot();
+        int expActiveOnSingle = 0;
+        for (size_t v = 6; v < 24; ++v) {
+            if (oneSnap.voices[v].active) ++expActiveOnSingle;
+        }
+        juce::MidiBuffer oneOff;
+        oneOff.addEvent(juce::MidiMessage::noteOff(1, 60), 0);
+        pumpBlocksPeak(proc, 120, &oneOff);
+
+        juce::MidiBuffer chord24On;
+        for (int i = 0; i < 24; ++i)
+            chord24On.addEvent(juce::MidiMessage::noteOn(1, 48 + i, juce::uint8(100)), 0);
+        const float rom24Peak = pumpBlocksPeak(proc, 80, &chord24On);
+        const auto chord24Snap = proc.getUiSnapshot();
+        int rom24Active = 0;
+        for (const auto& vt : chord24Snap.voices) {
+            if (vt.active) ++rom24Active;
+        }
+        juce::MidiBuffer chord24Off;
+        for (int i = 0; i < 24; ++i)
+            chord24Off.addEvent(juce::MidiMessage::noteOff(1, 48 + i), 0);
+        pumpBlocksPeak(proc, 240, &chord24Off);
+        const float rom24Tail = pumpBlocksPeak(proc, 60);
+        const auto after24Snap = proc.getUiSnapshot();
+        int rom24Remaining = 0;
+        for (const auto& vt : after24Snap.voices) {
+            if (vt.active) ++rom24Remaining;
+        }
+        std::printf("    (ROM 24-voice: singlePk=%.4f expActive=%d chord24Pk=%.4f active=%d/24 tail=%.6f rem=%d)\n",
+                    romOnePeak, expActiveOnSingle, rom24Peak, rom24Active, rom24Tail, rom24Remaining);
+        check(romOnePeak > 0.05f && expActiveOnSingle == 0,
+              "ROM: single note plays on board 0 while expansion boards 1..3 remain idle");
+        check(rom24Peak > 0.1f && rom24Active == 24 && rom24Tail < 1e-4f && rom24Remaining == 0,
+              "ROM: 24 simultaneous notes play across all 4 boards without stealing and release cleanly");
     }
 
     tmpRoot.deleteRecursively();

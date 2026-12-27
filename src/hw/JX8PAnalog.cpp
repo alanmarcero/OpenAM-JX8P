@@ -411,25 +411,21 @@ float JX8PAnalog::stepBbdLpf4(BbdLpf4& st, float x) const noexcept {
     return v2_2;
 }
 
-void JX8PAnalog::renderSample(float& outL, float& outR) {
+float JX8PAnalog::renderVoiceSum() {
     const double invSr = 1.0 / sampleRate_;
     const float shAlpha = shAlpha_;
 
     const float mix1Target   = float(sh_[0xD6]) / 4095.0f;
     const float resTarget    = float(sh_[0xD7]) / 4095.0f;
-    const float masterTarget = float(sh_[0xE6]) / 4095.0f;
     const float vcaLvlTarget = float(4095 - sh_[0xE7]) / 4095.0f;
 
     mix1Sm_   += (mix1Target   - mix1Sm_)   * shAlpha;
     resSm_    += (resTarget    - resSm_)    * shAlpha;
-    masterSm_ += (masterTarget - masterSm_) * shAlpha;
     vcaLvlSm_ += (vcaLvlTarget - vcaLvlSm_) * shAlpha;
 
     const Wave wf1 = getDcoWave(0);
     const Wave wf2 = getDcoWave(1);
     const XMod xmod = getXModMode();
-    const int  hpfStep = getHpfStep();
-    const float hpfAlpha = hpfAlpha_[hpfStep & 3];
 
     const float kRes = resSm_ * resSm_ * 3.92f;
     const float bassComp = 1.0f + 0.30f * (kRes * 0.25f);
@@ -659,6 +655,17 @@ void JX8PAnalog::renderSample(float& outL, float& outR) {
         voiceSum += yOut * vcaGain;
     }
 
+    return voiceSum;
+}
+
+void JX8PAnalog::renderPostMix(float voiceSum, float& outL, float& outR) {
+    const double invSr = 1.0 / sampleRate_;
+    const float masterTarget = float(sh_[0xE6]) / 4095.0f;
+    masterSm_ += (masterTarget - masterSm_) * shAlpha_;
+
+    const int hpfStep = getHpfStep();
+    const float hpfAlpha = hpfAlpha_[hpfStep & 3];
+
     // Service Manual p. 28: the HPF filters the IC64 voice mix, after the VCAs
     if (hpfStep == 0) {
         hpfPrevIn_ = 0.0f;
@@ -745,6 +752,42 @@ void JX8PAnalog::renderSample(float& outL, float& outR) {
 
     scopeBuf_[scopeWritePos_] = 0.5f * (outL + outR);
     scopeWritePos_ = (scopeWritePos_ + 1) & (kScopeSize - 1);
+}
+
+void JX8PAnalog::renderSample(float& outL, float& outR) {
+    renderPostMix(renderVoiceSum(), outL, outR);
+}
+
+bool JX8PAnalog::hasActiveOutput() const noexcept {
+    for (int v = 0; v < 6; ++v) {
+        if (sh_[0xE0 + v] > 0 || voices_[v].vcaSm > 0.0f) return true;
+    }
+    return false;
+}
+
+void JX8PAnalog::syncGlobalsFrom(const JX8PAnalog& src) noexcept {
+    mix1Sm_   = src.mix1Sm_;
+    resSm_    = src.resSm_;
+    vcaLvlSm_ = src.vcaLvlSm_;
+}
+
+void JX8PAnalog::snapGlobalSmoothing() noexcept {
+    mix1Sm_   = float(sh_[0xD6]) / 4095.0f;
+    resSm_    = float(sh_[0xD7]) / 4095.0f;
+    vcaLvlSm_ = float(4095 - sh_[0xE7]) / 4095.0f;
+}
+
+void JX8PAnalog::seedBankVariance(int bankIndex) noexcept {
+    if (bankIndex <= 0) return;
+    const uint32_t salt = uint32_t(bankIndex) * 0x9E3779B1u;
+    for (int v = 0; v < 6; ++v) {
+        voices_[v].lfsr  ^= salt ^ uint32_t((v + 1) * 0x45D9F3Bu);
+        voices_[v].lfsr2 ^= (salt << 3) ^ uint32_t((v + 1) * 0x27D4EB2Du);
+        if (voices_[v].lfsr == 0u) voices_[v].lfsr = 0x13579BDFu;
+        if (voices_[v].lfsr2 == 0u) voices_[v].lfsr2 = 0x9E3779B9u;
+        voices_[v].phase1 = std::fmod(voices_[v].phase1 + double(bankIndex) * 0.137, 1.0);
+        voices_[v].phase2 = std::fmod(voices_[v].phase2 + double(bankIndex) * 0.293, 1.0);
+    }
 }
 
 } // namespace jx8p

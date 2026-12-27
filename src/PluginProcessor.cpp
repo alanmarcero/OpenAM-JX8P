@@ -251,16 +251,21 @@ bool OpenJX8PProcessor::seedAlanMCartridgeLocked() {
     auto cart = board_.cartRam();
     for (size_t i = 0; i < 32 && i < alanBank->tones.size(); ++i)
         std::memcpy(cart.data() + 0x0A0 + i * 59, alanBank->tones[i].data(), 59);
-    board_.loadCartRam(cart.data(), cart.size());
+    forEachBoardLocked([&](auto& b) { b.loadCartRam(cart.data(), cart.size()); });
     return true;
 }
 
 OpenJX8PProcessor::OpenJX8PProcessor()
     : AudioProcessor(BusesProperties()
                          .withOutput("Output", juce::AudioChannelSet::stereo(), true)),
-      apvts(*this, nullptr, "PARAMS", createParameterLayout()) {
+      apvts(*this, nullptr, "PARAMS", createParameterLayout()),
+      boards_{ std::make_unique<jx8p::JX8PBoard>(), std::make_unique<jx8p::JX8PBoard>(),
+               std::make_unique<jx8p::JX8PBoard>(), std::make_unique<jx8p::JX8PBoard>() },
+      board_(*boards_[0]) {
     (void)suite::StandaloneAudioBridge::instance();
     mappedNoteForInput_.fill(-1);
+    clearHwVoiceRoutingLocked();
+    for (int b = 1; b < kHwBoardCount; ++b) boards_[size_t(b)]->analogMut().seedBankVariance(b);
     const auto& specs = jx8p::toneParamSpecs();
     ccMasterVol_ = midiCc_.findEntry("master_volume");
     ccTurboMidi_ = midiCc_.findEntry("turbo_midi");
@@ -307,7 +312,7 @@ OpenJX8PProcessor::OpenJX8PProcessor()
     {
         std::lock_guard<std::mutex> lock(boardMutex_);
         standalone_.loadTone59(bootTone, 0, 0);
-        board_.restoreEditTone59(bootTone);
+        forEachBoardLocked([&](auto& b) { b.restoreEditTone59(bootTone); });
         activeBankId_ = kAlanMBankId;
         activeBankName_ = "Alan M Bank A";
         activeBankSlot_ = 0;
@@ -320,7 +325,7 @@ OpenJX8PProcessor::OpenJX8PProcessor()
     {
         std::lock_guard<std::mutex> lock(boardMutex_);
         if (seedAlanMCartridgeLocked()) {
-            board_.selectCartridgeSlot(0);
+            forEachBoardLocked([](auto& b) { b.selectCartridgeSlot(0); });
             activeBankId_ = kAlanMBankId;
             activeBankName_ = "Alan M Bank A";
             activeBankSlot_ = 0;
@@ -359,7 +364,7 @@ void OpenJX8PProcessor::prepareToPlay(double sampleRate, int) {
     {
         std::lock_guard<std::mutex> lock(boardMutex_);
         sampleRate_ = std::max(8000.0, sampleRate);
-        board_.setSampleRate(sampleRate_);
+        forEachBoardLocked([&](auto& b) { b.setSampleRate(sampleRate_); });
         standalone_.setSampleRate(sampleRate_);
         unisonEnsemble_.prepare(sampleRate_);
         safetyLimiter_.prepare(sampleRate_);
@@ -435,7 +440,7 @@ void OpenJX8PProcessor::applyStandalonePanelButtonLocked(jx8p::JX8PBoard::Button
         activeBankSlot_ = id;
         activePatchUri_ = activeBankId_ + "::" + juce::String::formatted("%02d", id + 1);
         standalone_.loadTone59(chosen, bank, uint8_t(id));
-        board_.restoreEditTone59(chosen);
+        forEachBoardLocked([&](auto& b) { b.restoreEditTone59(chosen); });
         const auto& specs = jx8p::toneParamSpecs();
         for (size_t i = 0; i < specs.size(); ++i)
             lastToneVal_[i] = standalone_.getToneParam(specs[i].paramIndex);
@@ -450,7 +455,7 @@ void OpenJX8PProcessor::applyStandalonePanelButtonLocked(jx8p::JX8PBoard::Button
         if (bankVecIdx < bundledBanks_.size() && slot < bundledBanks_[bankVecIdx].tones.size()) {
             const auto& tone = bundledBanks_[bankVecIdx].tones[slot];
             standalone_.loadTone59(tone, nextBank, slot);
-            board_.restoreEditTone59(tone);
+            forEachBoardLocked([&](auto& b) { b.restoreEditTone59(tone); });
             activeBankId_ = bundledBanks_[bankVecIdx].id;
             activeBankName_ = bundledBanks_[bankVecIdx].name;
             activeBankSlot_ = int(slot);
@@ -461,7 +466,7 @@ void OpenJX8PProcessor::applyStandalonePanelButtonLocked(jx8p::JX8PBoard::Button
     if (btn == jx8p::JX8PBoard::Button::Internal) {
         const uint8_t slot = standalone_.getActiveToneNum() & 0x1Fu;
         standalone_.loadTone59(internalSramTones_[slot], 1, slot);
-        board_.restoreEditTone59(internalSramTones_[slot]);
+        forEachBoardLocked([&](auto& b) { b.restoreEditTone59(internalSramTones_[slot]); });
         activeBankId_ = "internal";
         activeBankName_ = "Factory Internal";
         activeBankSlot_ = int(slot);
@@ -475,7 +480,7 @@ void OpenJX8PProcessor::applyStandalonePanelButtonLocked(jx8p::JX8PBoard::Button
         }
         const uint8_t slot = standalone_.getActiveToneNum() & 0x1Fu;
         standalone_.loadTone59(cartSramTones_[slot], 0, slot);
-        board_.restoreEditTone59(cartSramTones_[slot]);
+        forEachBoardLocked([&](auto& b) { b.restoreEditTone59(cartSramTones_[slot]); });
         activeBankId_ = "cartridge";
         activeBankName_ = "M-16C Cartridge";
         activeBankSlot_ = int(slot);
@@ -548,20 +553,195 @@ void OpenJX8PProcessor::applyStandalonePanelButtonLocked(jx8p::JX8PBoard::Button
     }
 }
 
+void OpenJX8PProcessor::clearHwVoiceRoutingLocked() noexcept {
+    hwNoteBoard_.fill(-1);
+    hwNoteHeld_.fill(false);
+    hwNoteSustained_.fill(false);
+    hwBoardNoteCount_.fill(0);
+    hwBoardSyncSamples_.fill(0);
+    hwStealRobin_ = 0;
+    hwHoldPedal_ = false;
+}
+
+void OpenJX8PProcessor::wakeExpansionBoardsLocked(double ms) noexcept {
+    if (!board_.hasRoms()) return;
+    const int samps = int(std::lround(ms * 0.001 * std::max(8000.0, sampleRate_)));
+    for (int b = 1; b < kHwBoardCount; ++b) {
+        hwBoardSyncSamples_[size_t(b)] = std::max(hwBoardSyncSamples_[size_t(b)], samps);
+    }
+}
+
+bool OpenJX8PProcessor::shouldStepExpansionBoardLocked(int boardIdx) const noexcept {
+    if (boardIdx <= 0 || boardIdx >= kHwBoardCount) return false;
+    const size_t idx = size_t(boardIdx);
+    return hwBoardNoteCount_[idx] > 0
+        || hwBoardSyncSamples_[idx] > 0
+        || boards_[idx]->hasPendingControlWork()
+        || boards_[idx]->hasActiveVoiceAudio();
+}
+
+int OpenJX8PProcessor::chooseHwBoardForNoteOnLocked(bool isUnison, int maxBoards) noexcept {
+    const int numBoards = std::clamp(maxBoards, 1, kHwBoardCount);
+    const int cap = isUnison ? 3 : kHwVoicesPerBoard;
+    const int voicesPerNote = isUnison ? 2 : 1;
+
+    auto boardLoad = [&](int b) noexcept -> int {
+        int activeAnalog = 0;
+        const auto& an = boards_[size_t(b)]->analog();
+        for (int v = 0; v < kHwVoicesPerBoard; ++v) {
+            if (an.getShChannel(uint8_t(0xE0 + v)) > 0) ++activeAnalog;
+        }
+        const int analogNotes = (activeAnalog + voicesPerNote - 1) / voicesPerNote;
+        return std::max(hwBoardNoteCount_[size_t(b)], analogNotes);
+    };
+
+    // Pack board 0 first so <=6 voices keep boards 1..3 asleep; spill across 1..3 up to 24 voices.
+    for (int b = 0; b < numBoards; ++b) {
+        if (boardLoad(b) < cap) return b;
+    }
+
+    int bestBoard = hwStealRobin_ % numBoards;
+    int bestHeld = hwBoardNoteCount_[size_t(bestBoard)];
+    for (int step = 1; step < numBoards; ++step) {
+        const int b = (hwStealRobin_ + step) % numBoards;
+        if (hwBoardNoteCount_[size_t(b)] < bestHeld) {
+            bestHeld = hwBoardNoteCount_[size_t(b)];
+            bestBoard = b;
+        }
+    }
+    hwStealRobin_ = (bestBoard + 1) % numBoards;
+    return bestBoard;
+}
+
+void OpenJX8PProcessor::routeHwNoteOnLocked(uint8_t statusByte, int note, uint8_t vel,
+                                            bool isLocalKey, int polyLimit) {
+    const int n = std::clamp(note, 0, 127);
+    const int keyAssign = jx8p::keyAssignHwCodeToIndex(board_.getKeyAssignMode());
+    const bool isSolo = (keyAssign == 2 || keyAssign == 5);
+    const bool isUnison = (keyAssign == 1 || keyAssign == 4);
+
+    int targetBoard = 0;
+    if (!isSolo) {
+        const int existing = int(hwNoteBoard_[size_t(n)]);
+        if (existing >= 0 && existing < kHwBoardCount) {
+            targetBoard = existing;
+        }
+        if (existing < 0 || existing >= kHwBoardCount) {
+            const int effVoices = (polyLimit > 0) ? std::clamp(polyLimit, 1, kTotalVoices) : kTotalVoices;
+            const int maxBoards = std::clamp((effVoices + kHwVoicesPerBoard - 1) / kHwVoicesPerBoard, 1, kHwBoardCount);
+            targetBoard = chooseHwBoardForNoteOnLocked(isUnison, maxBoards);
+            hwNoteBoard_[size_t(n)] = int8_t(targetBoard);
+            ++hwBoardNoteCount_[size_t(targetBoard)];
+        }
+        hwNoteHeld_[size_t(n)] = true;
+        hwNoteSustained_[size_t(n)] = false;
+    }
+
+    if (isLocalKey && targetBoard == 0) {
+        boards_[0]->setLocalKey(n, int(vel));
+        return;
+    }
+    const uint8_t msg[3] = { statusByte, uint8_t(n & 0x7F), vel };
+    boards_[size_t(targetBoard)]->sendMidiBytes(msg, 3);
+    if (targetBoard > 0) {
+        const int wakeSamps = int(std::lround(0.080 * std::max(8000.0, sampleRate_)));
+        hwBoardSyncSamples_[size_t(targetBoard)] = std::max(hwBoardSyncSamples_[size_t(targetBoard)], wakeSamps);
+    }
+}
+
+void OpenJX8PProcessor::routeHwNoteOffLocked(uint8_t statusByte, int note, uint8_t vel, bool isLocalKey) {
+    const int n = std::clamp(note, 0, 127);
+    const int keyAssign = jx8p::keyAssignHwCodeToIndex(board_.getKeyAssignMode());
+    const bool isSolo = (keyAssign == 2 || keyAssign == 5);
+    const int assigned = int(hwNoteBoard_[size_t(n)]);
+    const int targetBoard = (!isSolo && assigned >= 0 && assigned < kHwBoardCount) ? assigned : 0;
+
+    auto sendOffTo = [&](int b) {
+        if (isLocalKey && b == 0) {
+            boards_[0]->setLocalKey(n, 0);
+            return;
+        }
+        const uint8_t msg[3] = { statusByte, uint8_t(n & 0x7F), vel };
+        boards_[size_t(b)]->sendMidiBytes(msg, 3);
+        if (b > 0) {
+            const int wakeSamps = int(std::lround(0.080 * std::max(8000.0, sampleRate_)));
+            hwBoardSyncSamples_[size_t(b)] = std::max(hwBoardSyncSamples_[size_t(b)], wakeSamps);
+        }
+    };
+
+    sendOffTo(targetBoard);
+    if (isSolo && assigned > 0 && assigned < kHwBoardCount) sendOffTo(assigned);
+
+    if (assigned >= 0 && assigned < kHwBoardCount) {
+        hwNoteHeld_[size_t(n)] = false;
+        if (hwHoldPedal_ && !isSolo) {
+            hwNoteSustained_[size_t(n)] = true;
+            return;
+        }
+        hwNoteSustained_[size_t(n)] = false;
+        hwNoteBoard_[size_t(n)] = -1;
+        hwBoardNoteCount_[size_t(assigned)] = std::max(0, hwBoardNoteCount_[size_t(assigned)] - 1);
+    }
+}
+
+void OpenJX8PProcessor::releaseHwSustainedNotesLocked() {
+    for (int n = 0; n < 128; ++n) {
+        if (!hwNoteSustained_[size_t(n)]) continue;
+        const int b = int(hwNoteBoard_[size_t(n)]);
+        hwNoteSustained_[size_t(n)] = false;
+        hwNoteBoard_[size_t(n)] = -1;
+        if (b >= 0 && b < kHwBoardCount) {
+            hwBoardNoteCount_[size_t(b)] = std::max(0, hwBoardNoteCount_[size_t(b)] - 1);
+        }
+    }
+}
+
+void OpenJX8PProcessor::releaseExpansionBoardNotesLocked() {
+    if (!board_.hasRoms()) return;
+    const int basicCh = board_.getBasicMidiChannel();
+    const int wakeSamps = int(std::lround(0.080 * std::max(8000.0, sampleRate_)));
+    for (int n = 0; n < 128; ++n) {
+        const int b = int(hwNoteBoard_[size_t(n)]);
+        if (b <= 0 || b >= kHwBoardCount) continue;
+        boards_[size_t(b)]->sendMidiNoteOff(basicCh, n);
+        hwBoardSyncSamples_[size_t(b)] = std::max(hwBoardSyncSamples_[size_t(b)], wakeSamps);
+        hwNoteBoard_[size_t(n)] = -1;
+        hwNoteHeld_[size_t(n)] = false;
+        hwNoteSustained_[size_t(n)] = false;
+        hwBoardNoteCount_[size_t(b)] = std::max(0, hwBoardNoteCount_[size_t(b)] - 1);
+    }
+}
+
 void OpenJX8PProcessor::sendPanicLocked() {
-    board_.releaseAllLocalKeys();
-    board_.setHoldPedal(false);
+    forEachBoardLocked([](auto& b) {
+        b.releaseAllLocalKeys();
+        b.setHoldPedal(false);
+    });
     standalone_.allNotesOff();
     const int basicCh = board_.getBasicMidiChannel();
     if (board_.hasRoms()) {
-        for (int n = 0; n < 128; ++n) {
-            if (midiActiveNotes_[size_t(n)]) board_.sendMidiNoteOff(basicCh, n);
-        }
         const uint8_t cc123[3] = { uint8_t(0xB0 | basicCh), 0x7B, 0x00 };
         const uint8_t cc120[3] = { uint8_t(0xB0 | basicCh), 0x78, 0x00 };
-        board_.sendMidiBytes(cc123, 3);
-        board_.sendMidiBytes(cc120, 3);
+        for (int n = 0; n < 128; ++n) {
+            if (!midiActiveNotes_[size_t(n)]) continue;
+            const int b = int(hwNoteBoard_[size_t(n)]);
+            if (b >= 0 && b < kHwBoardCount) {
+                boards_[size_t(b)]->sendMidiNoteOff(basicCh, n);
+                continue;
+            }
+            boards_[0]->sendMidiNoteOff(basicCh, n);
+        }
+        const int wakeSamps = int(std::lround(0.080 * std::max(8000.0, sampleRate_)));
+        for (int b = 0; b < kHwBoardCount; ++b) {
+            const bool needWake = (b > 0) && shouldStepExpansionBoardLocked(b);
+            boards_[size_t(b)]->sendMidiBytes(cc123, 3);
+            boards_[size_t(b)]->sendMidiBytes(cc120, 3);
+            if (needWake) hwBoardSyncSamples_[size_t(b)] = std::max(hwBoardSyncSamples_[size_t(b)], wakeSamps);
+        }
     }
+    const auto savedSync = hwBoardSyncSamples_;
+    clearHwVoiceRoutingLocked();
+    hwBoardSyncSamples_ = savedSync;
     midiActiveNotes_.fill(false);
     mappedNoteForInput_.fill(-1);
     safetyLimiter_.reset();
@@ -574,26 +754,33 @@ void OpenJX8PProcessor::drainUiCommandsLocked() {
         switch (c.type) {
             case UiCmd::Type::PressBtn: {
                 const auto btn = static_cast<jx8p::JX8PBoard::Button>(c.i1);
-                board_.setButton(btn, c.i2 != 0);
+                forEachBoardLocked([&](auto& b) { b.setButton(btn, c.i2 != 0); });
+                if (board_.hasRoms()) wakeExpansionBoardsLocked(250.0);
                 if (!board_.hasRoms()) applyStandalonePanelButtonLocked(btn, c.i2 != 0);
                 break;
             }
             case UiCmd::Type::BendRange:
-                board_.setBendRangeIndex(c.i1);
+                forEachBoardLocked([&](auto& b) { b.setBendRangeIndex(c.i1); });
+                wakeExpansionBoardsLocked(50.0);
                 standalone_.setBendRangeIndex(c.i1);
                 lastBendRangeApvts_ = std::clamp(c.i1, 0, 3);
                 break;
             case UiCmd::Type::PortaOn:
-                board_.setPortamentoOn(c.i1 != 0);
+                forEachBoardLocked([&](auto& b) { b.setPortamentoOn(c.i1 != 0); });
+                wakeExpansionBoardsLocked(50.0);
                 standalone_.setPortamentoOn(c.i1 != 0);
                 lastPortaOnApvts_ = (c.i1 != 0);
                 break;
             case UiCmd::Type::HoldPedal:
-                board_.setHoldPedal(c.i1 != 0);
-                standalone_.setHoldPedal(c.i1 != 0);
+                hwHoldPedal_ = (c.i1 != 0);
+                forEachBoardLocked([&](auto& b) { b.setHoldPedal(hwHoldPedal_); });
+                if (!hwHoldPedal_) releaseHwSustainedNotesLocked();
+                wakeExpansionBoardsLocked(60.0);
+                standalone_.setHoldPedal(hwHoldPedal_);
                 break;
             case UiCmd::Type::ModTrig:
-                board_.setModTrigger(c.i1 != 0);
+                forEachBoardLocked([&](auto& b) { b.setModTrigger(c.i1 != 0); });
+                wakeExpansionBoardsLocked(50.0);
                 standalone_.setModPush(c.i1 != 0);
                 break;
             case UiCmd::Type::ModWheel: {
@@ -603,34 +790,39 @@ void OpenJX8PProcessor::drainUiCommandsLocked() {
                     const uint8_t ch = uint8_t(board_.getBasicMidiChannel() & 0x0F);
                     const uint8_t val7 = uint8_t(std::lround(modWheelNorm_ * 127.0f));
                     const uint8_t cc1[3] = { uint8_t(0xB0 | ch), 0x01, val7 };
-                    board_.sendMidiBytes(cc1, 3);
+                    forEachBoardLocked([&](auto& b) { b.sendMidiBytes(cc1, 3); });
+                    wakeExpansionBoardsLocked(50.0);
                 }
                 break;
             }
             case UiCmd::Type::PortaTime:
-                board_.setPortamentoTime(c.f1);
+                forEachBoardLocked([&](auto& b) { b.setPortamentoTime(c.f1); });
+                wakeExpansionBoardsLocked(50.0);
                 standalone_.setPortamentoTime(c.f1);
                 lastPortaTimeApvts_ = c.f1;
                 break;
             case UiCmd::Type::EditSlider:
-                board_.setEditSlider(c.f1);
+                forEachBoardLocked([&](auto& b) { b.setEditSlider(c.f1); });
+                wakeExpansionBoardsLocked(50.0);
                 standalone_.setEditSlider(c.f1);
                 lastEditSliderApvts_ = c.f1;
                 if (!board_.hasRoms() && standalone_.getEditMode() == 7) {
                     const uint8_t pid = standalone_.getEditParamIndex();
                     const uint8_t val7 = uint8_t(std::lround(std::clamp(c.f1, 0.0f, 1.0f) * 127.0f));
                     standalone_.setToneParam(pid, val7);
-                    board_.setWorkRamParam(pid, val7);
+                    forEachBoardLocked([&](auto& b) { b.setWorkRamParam(pid, val7); });
                     const int sidx = jx8p::findToneSpecIndexByParam(pid);
                     if (sidx >= 0) lastToneVal_[size_t(sidx)] = int(val7);
                 }
                 break;
             case UiCmd::Type::PitchBend:
-                board_.setPitchBend(c.f1);
+                forEachBoardLocked([&](auto& b) { b.setPitchBend(c.f1); });
+                wakeExpansionBoardsLocked(50.0);
                 standalone_.setPitchBend(c.f1);
                 break;
             case UiCmd::Type::Aftertouch:
-                board_.setAftertouch(c.f1);
+                forEachBoardLocked([&](auto& b) { b.setAftertouch(c.f1); });
+                wakeExpansionBoardsLocked(50.0);
                 standalone_.setAftertouchSlider(c.f1);
                 lastAftertouchApvts_ = c.f1;
                 break;
@@ -645,9 +837,11 @@ void OpenJX8PProcessor::drainUiCommandsLocked() {
                 standalone_.setKeyAssignMode(c.i1);
                 lastKeyAssignApvts_ = std::clamp(c.i1, 0, 5);
                 if (board_.hasRoms()) {
+                    if (lastKeyAssignApvts_ == 2 || lastKeyAssignApvts_ == 5) releaseExpansionBoardNotesLocked();
                     const auto ipr = jx8p::JX8PSysex::encodeLevel2Ipr(
                         3, jx8p::keyAssignIndexToHwCode(c.i1), uint8_t(board_.getBasicMidiChannel()));
-                    board_.sendMidiBytes(ipr.data(), ipr.size());
+                    forEachBoardLocked([&](auto& b) { b.sendMidiBytes(ipr.data(), ipr.size()); });
+                    wakeExpansionBoardsLocked(80.0);
                 }
                 break;
             case UiCmd::Type::AtMode:
@@ -657,7 +851,8 @@ void OpenJX8PProcessor::drainUiCommandsLocked() {
                     static constexpr uint8_t kAtCodes[4] = { 0, 1, 2, 4 };
                     const auto ipr = jx8p::JX8PSysex::encodeLevel2Ipr(
                         4, kAtCodes[std::clamp(c.i1, 0, 3)], uint8_t(board_.getBasicMidiChannel()));
-                    board_.sendMidiBytes(ipr.data(), ipr.size());
+                    forEachBoardLocked([&](auto& b) { b.sendMidiBytes(ipr.data(), ipr.size()); });
+                    wakeExpansionBoardsLocked(60.0);
                 }
                 break;
             case UiCmd::Type::BendLfo:
@@ -666,7 +861,8 @@ void OpenJX8PProcessor::drainUiCommandsLocked() {
                 if (board_.hasRoms()) {
                     const auto ipr = jx8p::JX8PSysex::encodeLevel2Ipr(
                         5, uint8_t(c.i1 & 0x7F), uint8_t(board_.getBasicMidiChannel()));
-                    board_.sendMidiBytes(ipr.data(), ipr.size());
+                    forEachBoardLocked([&](auto& b) { b.sendMidiBytes(ipr.data(), ipr.size()); });
+                    wakeExpansionBoardsLocked(60.0);
                 }
                 break;
             case UiCmd::Type::UniDetune:
@@ -675,18 +871,19 @@ void OpenJX8PProcessor::drainUiCommandsLocked() {
                 if (board_.hasRoms()) {
                     const auto ipr = jx8p::JX8PSysex::encodeLevel2Ipr(
                         6, uint8_t(c.i1 & 0x7F), uint8_t(board_.getBasicMidiChannel()));
-                    board_.sendMidiBytes(ipr.data(), ipr.size());
+                    forEachBoardLocked([&](auto& b) { b.sendMidiBytes(ipr.data(), ipr.size()); });
+                    wakeExpansionBoardsLocked(60.0);
                 }
                 break;
             case UiCmd::Type::IntProtect:
-                board_.setInternalProtect(c.i1 != 0);
+                forEachBoardLocked([&](auto& b) { b.setInternalProtect(c.i1 != 0); });
                 break;
             case UiCmd::Type::CartIns:
-                board_.setCartridgeInserted(c.i1 != 0);
+                forEachBoardLocked([&](auto& b) { b.setCartridgeInserted(c.i1 != 0); });
                 setToastLocked(c.i1 ? "M-16C Memory Cartridge Inserted" : "M-16C Memory Cartridge Ejected", 2.0);
                 break;
             case UiCmd::Type::CartProt:
-                board_.setCartridgeProtect(c.i1 != 0);
+                forEachBoardLocked([&](auto& b) { b.setCartridgeProtect(c.i1 != 0); });
                 break;
             case UiCmd::Type::Pg800: {
                 const uint8_t pid = static_cast<uint8_t>(c.i1 & 0x3F);
@@ -694,13 +891,19 @@ void OpenJX8PProcessor::drainUiCommandsLocked() {
                 // Sync lastToneVal_ first so syncApvtsToEngineLocked never floods a duplicate PG-800 packet.
                 const int sidx = jx8p::findToneSpecIndexByParam(pid);
                 if (sidx >= 0) lastToneVal_[size_t(sidx)] = int(val7);
-                board_.setWorkRamParam(pid, val7);
+                forEachBoardLocked([&](auto& b) {
+                    b.setWorkRamParam(pid, val7);
+                    if (b.hasRoms()) b.sendPg800Param(pid, val7);
+                });
+                wakeExpansionBoardsLocked(80.0);
                 standalone_.setToneParam(pid, val7);
-                if (board_.hasRoms()) board_.sendPg800Param(pid, val7);
                 break;
             }
             case UiCmd::Type::PgManual:
-                if (board_.hasRoms()) board_.sendPg800ManualMode();
+                if (board_.hasRoms()) {
+                    forEachBoardLocked([](auto& b) { b.sendPg800ManualMode(); });
+                    wakeExpansionBoardsLocked(80.0);
+                }
                 setToastLocked("PG-800 Manual Mode: Active Panel Values", 2.0);
                 break;
             case UiCmd::Type::SelectEditParam: {
@@ -722,7 +925,8 @@ void OpenJX8PProcessor::drainUiCommandsLocked() {
                         pendingEditTaps_[size_t(pendingEditTapCount_++)] = static_cast<jx8p::JX8PBoard::Button>(d2 - 1);
                     }
                     if (pendingEditTapCount_ > 0) {
-                        board_.tapButton(pendingEditTaps_[0], 35.0);
+                        forEachBoardLocked([&](auto& b) { b.tapButton(pendingEditTaps_[0], 35.0); });
+                        wakeExpansionBoardsLocked(120.0);
                         pendingEditTapHead_ = 1;
                         pendingEditTapWaitMs_ = 45.0;
                     }
@@ -731,7 +935,7 @@ void OpenJX8PProcessor::drainUiCommandsLocked() {
                                                         : standalone_.getToneParam(pid);
                 const float norm = float(curVal) / 127.0f;
                 standalone_.setEditSlider(norm);
-                board_.setEditSlider(norm);
+                forEachBoardLocked([&](auto& b) { b.setEditSlider(norm); });
                 if (sidx >= 0) {
                     const auto& sp = jx8p::toneParamSpecs()[size_t(sidx)];
                     setToastLocked(juce::String(sp.editCode) + " " + sp.fullName + ": "
@@ -740,7 +944,11 @@ void OpenJX8PProcessor::drainUiCommandsLocked() {
                 break;
             }
             case UiCmd::Type::LocalKey: {
-                if (board_.hasRoms()) board_.setLocalKey(c.i1, c.i2);
+                if (board_.hasRoms()) {
+                    const uint8_t ch = uint8_t(board_.getBasicMidiChannel() & 0x0F);
+                    if (c.i2 > 0) routeHwNoteOnLocked(uint8_t(0x90 | ch), c.i1, uint8_t(std::clamp(c.i2, 1, 127)), true, 0);
+                    if (c.i2 <= 0) routeHwNoteOffLocked(uint8_t(0x80 | ch), c.i1, 0, true);
+                }
                 if (!board_.hasRoms()) {
                     if (c.i2 > 0) standalone_.noteOn(c.i1, c.i2);
                     if (c.i2 <= 0) standalone_.noteOff(c.i1);
@@ -750,11 +958,11 @@ void OpenJX8PProcessor::drainUiCommandsLocked() {
             }
             case UiCmd::Type::Audition: {
                 static constexpr int kNotes[5] = { 48, 55, 59, 62, 64 };
-                const int ch = board_.getBasicMidiChannel();
+                const uint8_t ch = uint8_t(board_.getBasicMidiChannel() & 0x0F);
                 for (int n : kNotes) {
                     if (board_.hasRoms()) {
-                        if (c.i1 != 0) board_.sendMidiNoteOn(ch, n, 102);
-                        if (c.i1 == 0) board_.sendMidiNoteOff(ch, n);
+                        if (c.i1 != 0) routeHwNoteOnLocked(uint8_t(0x90 | ch), n, 102, false, 0);
+                        if (c.i1 == 0) routeHwNoteOffLocked(uint8_t(0x80 | ch), n, 0, false);
                     }
                     if (!board_.hasRoms()) {
                         if (c.i1 != 0) standalone_.noteOn(n, 102);
@@ -781,7 +989,9 @@ void OpenJX8PProcessor::tickPendingEditTapsLocked(double elapsedMs) {
         pendingEditTapWaitMs_ = 0.0;
         return;
     }
-    board_.tapButton(pendingEditTaps_[size_t(pendingEditTapHead_++)], 35.0);
+    const auto btn = pendingEditTaps_[size_t(pendingEditTapHead_++)];
+    forEachBoardLocked([&](auto& b) { b.tapButton(btn, 35.0); });
+    wakeExpansionBoardsLocked(120.0);
     pendingEditTapWaitMs_ = 45.0;
 }
 
@@ -791,9 +1001,12 @@ void OpenJX8PProcessor::syncApvtsToEngineLocked() {
         const int v = std::clamp(int(std::lround(MidiCcMapping::valueForEntry(ccTone_[i]))), 0, 127);
         if (v != lastToneVal_[i]) {
             lastToneVal_[i] = v;
-            board_.setWorkRamParam(specs[i].paramIndex, uint8_t(v));
+            forEachBoardLocked([&](auto& b) {
+                b.setWorkRamParam(specs[i].paramIndex, uint8_t(v));
+                if (b.hasRoms()) b.sendPg800Param(specs[i].paramIndex, uint8_t(v));
+            });
+            wakeExpansionBoardsLocked(80.0);
             standalone_.setToneParam(specs[i].paramIndex, uint8_t(v));
-            if (board_.hasRoms()) board_.sendPg800Param(specs[i].paramIndex, uint8_t(v));
             patchDirty_.store(true, std::memory_order_relaxed);
         }
     }
@@ -801,31 +1014,36 @@ void OpenJX8PProcessor::syncApvtsToEngineLocked() {
     const float pt = std::clamp(MidiCcMapping::valueForEntry(ccPortaTime_), 0.0f, 1.0f);
     if (std::abs(pt - lastPortaTimeApvts_) > 0.002f) {
         lastPortaTimeApvts_ = pt;
-        board_.setPortamentoTime(pt);
+        forEachBoardLocked([&](auto& b) { b.setPortamentoTime(pt); });
+        wakeExpansionBoardsLocked(50.0);
         standalone_.setPortamentoTime(pt);
     }
     const float es = std::clamp(MidiCcMapping::valueForEntry(ccEditSlider_), 0.0f, 1.0f);
     if (std::abs(es - lastEditSliderApvts_) > 0.002f) {
         lastEditSliderApvts_ = es;
-        board_.setEditSlider(es);
+        forEachBoardLocked([&](auto& b) { b.setEditSlider(es); });
+        wakeExpansionBoardsLocked(50.0);
         standalone_.setEditSlider(es);
     }
     const float at = std::clamp(MidiCcMapping::valueForEntry(ccAftertouch_), 0.0f, 1.0f);
     if (std::abs(at - lastAftertouchApvts_) > 0.002f) {
         lastAftertouchApvts_ = at;
-        board_.setAftertouch(at);
+        forEachBoardLocked([&](auto& b) { b.setAftertouch(at); });
+        wakeExpansionBoardsLocked(50.0);
         standalone_.setAftertouchSlider(at);
     }
     const int br = std::clamp(int(std::lround(MidiCcMapping::valueForEntry(ccBendRange_))), 0, 3);
     if (br != lastBendRangeApvts_) {
         lastBendRangeApvts_ = br;
-        board_.setBendRangeIndex(br);
+        forEachBoardLocked([&](auto& b) { b.setBendRangeIndex(br); });
+        wakeExpansionBoardsLocked(50.0);
         standalone_.setBendRangeIndex(br);
     }
     const bool po = MidiCcMapping::valueForEntry(ccPortaOn_) > 0.5f;
     if (po != lastPortaOnApvts_) {
         lastPortaOnApvts_ = po;
-        board_.setPortamentoOn(po);
+        forEachBoardLocked([&](auto& b) { b.setPortamentoOn(po); });
+        wakeExpansionBoardsLocked(50.0);
         standalone_.setPortamentoOn(po);
     }
     // Send SysEx only when the MIDI input queue is empty, so automation cannot overflow it and drop the last value.
@@ -835,9 +1053,11 @@ void OpenJX8PProcessor::syncApvtsToEngineLocked() {
         lastKeyAssignApvts_ = ka;
         standalone_.setKeyAssignMode(ka);
         if (board_.hasRoms()) {
+            if (ka == 2 || ka == 5) releaseExpansionBoardNotesLocked();
             const auto ipr = jx8p::JX8PSysex::encodeLevel2Ipr(
                 3, jx8p::keyAssignIndexToHwCode(ka), uint8_t(board_.getBasicMidiChannel()));
-            board_.sendMidiBytes(ipr.data(), ipr.size());
+            forEachBoardLocked([&](auto& b) { b.sendMidiBytes(ipr.data(), ipr.size()); });
+            wakeExpansionBoardsLocked(80.0);
         }
     }
     const int am = std::clamp(int(std::lround(MidiCcMapping::valueForEntry(ccAtMode_))), 0, 3);
@@ -848,7 +1068,8 @@ void OpenJX8PProcessor::syncApvtsToEngineLocked() {
             static constexpr uint8_t kAtCodes[4] = { 0, 1, 2, 4 };
             const auto ipr = jx8p::JX8PSysex::encodeLevel2Ipr(
                 4, kAtCodes[am], uint8_t(board_.getBasicMidiChannel()));
-            board_.sendMidiBytes(ipr.data(), ipr.size());
+            forEachBoardLocked([&](auto& b) { b.sendMidiBytes(ipr.data(), ipr.size()); });
+            wakeExpansionBoardsLocked(60.0);
         }
     }
     const int bl = std::clamp(int(std::lround(MidiCcMapping::valueForEntry(ccBendLfo_))), 0, 127);
@@ -858,7 +1079,8 @@ void OpenJX8PProcessor::syncApvtsToEngineLocked() {
         if (board_.hasRoms()) {
             const auto ipr = jx8p::JX8PSysex::encodeLevel2Ipr(
                 5, uint8_t(bl), uint8_t(board_.getBasicMidiChannel()));
-            board_.sendMidiBytes(ipr.data(), ipr.size());
+            forEachBoardLocked([&](auto& b) { b.sendMidiBytes(ipr.data(), ipr.size()); });
+            wakeExpansionBoardsLocked(60.0);
         }
     }
     const int ud = std::clamp(int(std::lround(MidiCcMapping::valueForEntry(ccUniDetune_))), 0, 127);
@@ -868,14 +1090,15 @@ void OpenJX8PProcessor::syncApvtsToEngineLocked() {
         if (board_.hasRoms()) {
             const auto ipr = jx8p::JX8PSysex::encodeLevel2Ipr(
                 6, uint8_t(ud), uint8_t(board_.getBasicMidiChannel()));
-            board_.sendMidiBytes(ipr.data(), ipr.size());
+            forEachBoardLocked([&](auto& b) { b.sendMidiBytes(ipr.data(), ipr.size()); });
+            wakeExpansionBoardsLocked(60.0);
         }
     }
     const float mt = std::clamp(MidiCcMapping::valueForEntry(ccMasterTune_), 436.0f, 448.0f);
     if (std::abs(mt - lastMasterTuneApvts_) > 0.05f) {
         lastMasterTuneApvts_ = mt;
         standalone_.setMasterTuneHz(double(mt));
-        board_.analogMut().setMasterTuneHz(double(mt));
+        forEachBoardLocked([&](auto& b) { b.analogMut().setMasterTuneHz(double(mt)); });
     }
 }
 
@@ -970,13 +1193,14 @@ void OpenJX8PProcessor::sendMidiToActiveEngineLocked(const juce::MidiMessage& ms
 
     if (msg.isSysEx()) {
         if (board_.hasRoms()) {
-            board_.sendMidiBytes(raw, size_t(sz));
+            forEachBoardLocked([&](auto& b) { b.sendMidiBytes(raw, size_t(sz)); });
+            wakeExpansionBoardsLocked(150.0);
             return;
         }
         const auto parsed = jx8p::JX8PSysex::parseBuffer(raw, size_t(sz), true);
         if (!parsed.tones.empty()) {
             standalone_.loadTone59(parsed.tones.back(), standalone_.getActiveBank(), standalone_.getActiveToneNum());
-            board_.restoreEditTone59(parsed.tones.back());
+            forEachBoardLocked([&](auto& b) { b.restoreEditTone59(parsed.tones.back()); });
         }
         return;
     }
@@ -985,9 +1209,12 @@ void OpenJX8PProcessor::sendMidiToActiveEngineLocked(const juce::MidiMessage& ms
 
     if (msg.isPitchWheel()) {
         const float bp = std::clamp((float(msg.getPitchWheelValue()) - 8192.0f) / 8192.0f, -1.0f, 1.0f);
-        board_.setPitchBend(bp);
+        forEachBoardLocked([&](auto& b) {
+            b.setPitchBend(bp);
+            if (b.hasRoms()) b.sendMidiBytes(raw, size_t(sz));
+        });
+        wakeExpansionBoardsLocked(50.0);
         standalone_.setPitchBend(bp);
-        if (board_.hasRoms()) board_.sendMidiBytes(raw, size_t(sz));
         return;
     }
 
@@ -997,7 +1224,8 @@ void OpenJX8PProcessor::sendMidiToActiveEngineLocked(const juce::MidiMessage& ms
         standalone_.setChannelPressure(shaped);
         if (board_.hasRoms()) {
             const uint8_t cp[2] = { raw[0], uint8_t(std::lround(shaped * 127.0f)) };
-            board_.sendMidiBytes(cp, 2);
+            forEachBoardLocked([&](auto& b) { b.sendMidiBytes(cp, 2); });
+            wakeExpansionBoardsLocked(50.0);
         }
         return;
     }
@@ -1007,43 +1235,62 @@ void OpenJX8PProcessor::sendMidiToActiveEngineLocked(const juce::MidiMessage& ms
         const int val = msg.getControllerValue();
         if (cc == 120 || cc == 123) {
             sendPanicLocked();
-            if (board_.hasRoms()) board_.sendMidiBytes(raw, size_t(sz));
+            if (board_.hasRoms()) {
+                forEachBoardLocked([&](auto& b) { b.sendMidiBytes(raw, size_t(sz)); });
+            }
             return;
         }
         if (cc == 121) {
             modWheelNorm_ = 0.0f;
-            board_.setPitchBend(0.0f);
-            board_.setModTrigger(false);
-            board_.setHoldPedal(false);
+            hwHoldPedal_ = false;
+            releaseHwSustainedNotesLocked();
+            forEachBoardLocked([&](auto& b) {
+                b.setPitchBend(0.0f);
+                b.setModTrigger(false);
+                b.setHoldPedal(false);
+                if (b.hasRoms()) b.sendMidiBytes(raw, size_t(sz));
+            });
+            wakeExpansionBoardsLocked(60.0);
             standalone_.resetAllControllers();
             midiCc_.clearPerformance();
-            if (board_.hasRoms()) board_.sendMidiBytes(raw, size_t(sz));
             return;
         }
         if (cc == 1) {
             modWheelNorm_ = std::clamp(float(val) / 127.0f, 0.0f, 1.0f);
             standalone_.setModWheel(modWheelNorm_);
-            if (board_.hasRoms()) board_.sendMidiBytes(raw, size_t(sz));
+            if (board_.hasRoms()) {
+                forEachBoardLocked([&](auto& b) { b.sendMidiBytes(raw, size_t(sz)); });
+                wakeExpansionBoardsLocked(50.0);
+            }
             return;
         }
         if (cc == 7) {
             standalone_.setMidiVolume(float(val) / 127.0f);
-            if (board_.hasRoms()) board_.sendMidiBytes(raw, size_t(sz));
+            if (board_.hasRoms()) {
+                forEachBoardLocked([&](auto& b) { b.sendMidiBytes(raw, size_t(sz)); });
+                wakeExpansionBoardsLocked(50.0);
+            }
             return;
         }
         if (cc == 64) {
             const int effVal = rt.sustainInverted ? (127 - val) : val;
             const bool down = effVal >= 64;
-            board_.setHoldPedal(down);
+            hwHoldPedal_ = down;
+            const uint8_t sus[3] = { raw[0], 64u, uint8_t(effVal & 0x7F) };
+            forEachBoardLocked([&](auto& b) {
+                b.setHoldPedal(down);
+                if (b.hasRoms()) b.sendMidiBytes(sus, 3);
+            });
+            if (!down) releaseHwSustainedNotesLocked();
+            wakeExpansionBoardsLocked(60.0);
             standalone_.setHoldPedal(down);
-            if (board_.hasRoms()) {
-                const uint8_t sus[3] = { raw[0], 64u, uint8_t(effVal & 0x7F) };
-                board_.sendMidiBytes(sus, 3);
-            }
             return;
         }
         if (midiCc_.applyCc(cc, val)) return;
-        if (board_.hasRoms()) board_.sendMidiBytes(raw, size_t(sz));
+        if (board_.hasRoms()) {
+            forEachBoardLocked([&](auto& b) { b.sendMidiBytes(raw, size_t(sz)); });
+            wakeExpansionBoardsLocked(50.0);
+        }
         return;
     }
 
@@ -1051,7 +1298,8 @@ void OpenJX8PProcessor::sendMidiToActiveEngineLocked(const juce::MidiMessage& ms
         if (rt.ignoreProgramChange) return;
         midiCc_.clearPerformance();
         if (board_.hasRoms()) {
-            board_.sendMidiBytes(raw, size_t(sz));
+            forEachBoardLocked([&](auto& b) { b.sendMidiBytes(raw, size_t(sz)); });
+            wakeExpansionBoardsLocked(160.0);
             return;
         }
         const int pc = msg.getProgramChangeNumber();
@@ -1080,10 +1328,7 @@ void OpenJX8PProcessor::sendMidiToActiveEngineLocked(const juce::MidiMessage& ms
                                                static_cast<suite::ScaleLockType>(rt.scaleLockType));
         const uint8_t vel = uint8_t(suite::shapeVelocity127(msg.getVelocity(), rt.velocityCurve));
         mappedNoteForInput_[size_t(rawNote)] = int8_t(note);
-        if (board_.hasRoms()) {
-            const uint8_t shaped[3] = { raw[0], uint8_t(note & 0x7F), vel };
-            board_.sendMidiBytes(shaped, 3);
-        }
+        if (board_.hasRoms()) routeHwNoteOnLocked(raw[0], note, vel, false, rt.polyphonyLimit);
         if (!board_.hasRoms()) standalone_.noteOn(note, int(vel));
         midiActiveNotes_[size_t(note)] = (vel > 0);
         return;
@@ -1097,16 +1342,16 @@ void OpenJX8PProcessor::sendMidiToActiveEngineLocked(const juce::MidiMessage& ms
                                          static_cast<suite::ScaleLockType>(rt.scaleLockType));
         }
         mappedNoteForInput_[size_t(rawNote)] = -1;
-        if (board_.hasRoms()) {
-            const uint8_t shaped[3] = { raw[0], uint8_t(note & 0x7F), raw[2] };
-            board_.sendMidiBytes(shaped, 3);
-        }
+        if (board_.hasRoms()) routeHwNoteOffLocked(raw[0], note, raw[2], false);
         if (!board_.hasRoms()) standalone_.noteOff(note);
         if (note >= 0 && note < 128) midiActiveNotes_[size_t(note)] = false;
         return;
     }
 
-    if (board_.hasRoms()) board_.sendMidiBytes(raw, size_t(sz));
+    if (board_.hasRoms()) {
+        forEachBoardLocked([&](auto& b) { b.sendMidiBytes(raw, size_t(sz)); });
+        wakeExpansionBoardsLocked(40.0);
+    }
 }
 
 void OpenJX8PProcessor::processBlockBypassed(juce::AudioBuffer<float>& buffer, juce::MidiBuffer&) {
@@ -1151,7 +1396,8 @@ void OpenJX8PProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
     const auto rt = rtSettings_.read();
     const float masterGain = std::clamp(MidiCcMapping::valueForEntry(ccMasterVol_), 0.0f, 1.5f);
     const bool turbo = (MidiCcMapping::valueForEntry(ccTurboMidi_) > 0.5f) && rt.turboMidi;
-    board_.setTurboSerial(turbo);
+    forEachBoardLocked([&](auto& b) { b.setTurboSerial(turbo); });
+    standalone_.setPolyphonyLimit(rt.polyphonyLimit);
 
     drainUiCommandsLocked();
     syncApvtsToEngineLocked();
@@ -1169,7 +1415,22 @@ void OpenJX8PProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
     auto renderSlice = [&](int start, int count) {
         if (count <= 0) return;
         if (board_.hasRoms()) {
-            board_.processAudio(outL + start, outR + start, count, 1.0f);
+            constexpr int kChunk = 16;
+            float extraSum[kChunk];
+            int offset = 0;
+            while (offset < count) {
+                const int n = std::min(kChunk, count - offset);
+                bool anyExtra = false;
+                for (int b = 1; b < kHwBoardCount; ++b) {
+                    if (!shouldStepExpansionBoardLocked(b)) continue;
+                    boards_[size_t(b)]->processVoiceSum(extraSum, n, anyExtra);
+                    hwBoardSyncSamples_[size_t(b)] = std::max(0, hwBoardSyncSamples_[size_t(b)] - n);
+                    anyExtra = true;
+                }
+                boards_[0]->processAudioWithExtraSum(outL + start + offset, outR + start + offset,
+                                                     n, anyExtra ? extraSum : nullptr, 1.0f);
+                offset += n;
+            }
             return;
         }
         standalone_.processAudio(outL + start, outR + start, count, 1.0f);
@@ -1255,7 +1516,7 @@ void OpenJX8PProcessor::setCurrentProgram(int index) {
     {
         std::lock_guard<std::mutex> lock(boardMutex_);
         if (board_.hasRoms()) {
-            board_.selectProgram(idx);
+            forEachBoardLocked([&](auto& b) { b.selectProgram(idx); });
             const int bankIdx = idx / 32;
             activeBankSlot_ = idx % 32;
             activeBankId_ = (bankIdx == 0) ? "preset_a" : (bankIdx == 1 ? "preset_b" : "internal");
@@ -1267,19 +1528,19 @@ void OpenJX8PProcessor::setCurrentProgram(int index) {
             const int slot = idx % 32;
             if (bankIdx == 0 && !bundledBanks_.empty() && size_t(slot) < bundledBanks_[0].tones.size()) {
                 standalone_.loadTone59(bundledBanks_[0].tones[size_t(slot)], 2, uint8_t(slot));
-                board_.restoreEditTone59(bundledBanks_[0].tones[size_t(slot)]);
+                forEachBoardLocked([&](auto& b) { b.restoreEditTone59(bundledBanks_[0].tones[size_t(slot)]); });
                 activeBankId_ = "preset_a";
                 activeBankName_ = "Factory Preset A";
             }
             if (bankIdx == 1 && bundledBanks_.size() > 1 && size_t(slot) < bundledBanks_[1].tones.size()) {
                 standalone_.loadTone59(bundledBanks_[1].tones[size_t(slot)], 3, uint8_t(slot));
-                board_.restoreEditTone59(bundledBanks_[1].tones[size_t(slot)]);
+                forEachBoardLocked([&](auto& b) { b.restoreEditTone59(bundledBanks_[1].tones[size_t(slot)]); });
                 activeBankId_ = "preset_b";
                 activeBankName_ = "Factory Preset B";
             }
             if (bankIdx == 2) {
                 standalone_.loadTone59(internalSramTones_[size_t(slot)], 1, uint8_t(slot));
-                board_.restoreEditTone59(internalSramTones_[size_t(slot)]);
+                forEachBoardLocked([&](auto& b) { b.restoreEditTone59(internalSramTones_[size_t(slot)]); });
                 activeBankId_ = "internal";
                 activeBankName_ = "Factory Internal";
             }
@@ -1404,8 +1665,13 @@ void OpenJX8PProcessor::setStateInformation(const void* data, int sizeInBytes) {
             std::lock_guard<std::mutex> lock(boardMutex_);
             if (b64.isNotEmpty()) {
                 juce::MemoryOutputStream mos;
-                if (juce::Base64::convertFromBase64(mos, b64) && mos.getDataSize() > 0)
-                    board_.loadState(static_cast<const uint8_t*>(mos.getData()), mos.getDataSize());
+                if (juce::Base64::convertFromBase64(mos, b64) && mos.getDataSize() > 0) {
+                    for (int b = 0; b < kHwBoardCount; ++b) {
+                        boards_[size_t(b)]->loadState(static_cast<const uint8_t*>(mos.getData()), mos.getDataSize());
+                        boards_[size_t(b)]->analogMut().seedBankVariance(b);
+                    }
+                    clearHwVoiceRoutingLocked();
+                }
             }
             if (root.hasProperty("activeBankId")) activeBankId_ = root.getProperty("activeBankId").toString();
             if (root.hasProperty("activeBankName")) activeBankName_ = root.getProperty("activeBankName").toString();
@@ -1422,7 +1688,7 @@ void OpenJX8PProcessor::setStateInformation(const void* data, int sizeInBytes) {
                     std::memcpy(t.data(), mos.getData(), 59);
                     jx8p::JX8PSysex::sanitizeTone59(t);
                     standalone_.loadTone59(t, bank0to3, uint8_t(activeBankSlot_ & 0x1F));
-                    board_.pushTone59ToHardware(t);
+                    forEachBoardLocked([&](auto& b) { b.pushTone59ToHardware(t); });
                 }
             }
 
@@ -1435,7 +1701,7 @@ void OpenJX8PProcessor::setStateInformation(const void* data, int sizeInBytes) {
                 for (size_t i = 0; i < specs.size(); ++i) {
                     const int v = std::clamp(int(std::lround(apvts.getRawParameterValue(specs[i].apvtsId)->load())), 0, 127);
                     lastToneVal_[i] = v;
-                    board_.setWorkRamParam(specs[i].paramIndex, uint8_t(v));
+                    forEachBoardLocked([&](auto& b) { b.setWorkRamParam(specs[i].paramIndex, uint8_t(v)); });
                     standalone_.setToneParam(specs[i].paramIndex, uint8_t(v));
                 }
                 // Clear the edit-display hold set by setToneParam so the restored VFD bank prefix shows immediately.
@@ -1521,6 +1787,12 @@ bool OpenJX8PProcessor::tryLoadZip(const juce::File& zipFile) {
         std::lock_guard<std::mutex> lock(boardMutex_);
         loaded = board_.loadRoms(romA.data(), romA.size(), romB.data(), romB.size());
         if (loaded) {
+            for (int b = 1; b < kHwBoardCount; ++b) {
+                boards_[size_t(b)]->setSampleRate(sampleRate_);
+                boards_[size_t(b)]->loadRoms(romA.data(), romA.size(), romB.data(), romB.size());
+                boards_[size_t(b)]->analogMut().seedBankVariance(b);
+            }
+            clearHwVoiceRoutingLocked();
             seedAlanMCartridgeLocked();
             loadedRomPath_ = zipFile.getFullPathName();
             romSourceName_ = zipFile.getFileName();
@@ -1570,6 +1842,12 @@ bool OpenJX8PProcessor::tryLoadDirectory(const juce::File& dir) {
             std::lock_guard<std::mutex> lock(boardMutex_);
             loaded = board_.loadRoms(romA.data(), romA.size(), romB.data(), romB.size());
             if (loaded) {
+                for (int b = 1; b < kHwBoardCount; ++b) {
+                    boards_[size_t(b)]->setSampleRate(sampleRate_);
+                    boards_[size_t(b)]->loadRoms(romA.data(), romA.size(), romB.data(), romB.size());
+                    boards_[size_t(b)]->analogMut().seedBankVariance(b);
+                }
+                clearHwVoiceRoutingLocked();
                 seedAlanMCartridgeLocked();
                 loadedRomPath_ = dir.getFullPathName();
                 romSourceName_ = pairName;
@@ -1650,7 +1928,7 @@ bool OpenJX8PProcessor::loadSysexFromFile(const juce::File& file) {
             standalone_.setBendLfoDepth(parsed.level2.bendLfoDepth);
             standalone_.setUnisonDetune(parsed.level2.unisonDetune);
         }
-        board_.pushTone59ToHardware(tone);
+        forEachBoardLocked([&](auto& b) { b.pushTone59ToHardware(tone); });
         setToastLocked("Imported " + juce::String(int(parsed.tones.size()))
                        + " JX-8P tone(s) from " + file.getFileName(), 3.0);
         bundle = captureEngineToApvtsLocked();
@@ -1726,8 +2004,10 @@ bool OpenJX8PProcessor::importNvramBackup(const juce::File& file) {
     {
         std::lock_guard<std::mutex> lock(boardMutex_);
         const auto* d = static_cast<const uint8_t*>(mb.getData());
-        board_.loadPatchRam(d, 2048);
-        if (mb.getSize() >= 4096) board_.loadCartRam(d + 2048, 2048);
+        forEachBoardLocked([&](auto& b) {
+            b.loadPatchRam(d, 2048);
+            if (mb.getSize() >= 4096) b.loadCartRam(d + 2048, 2048);
+        });
         refreshSnapshotLocked();
     }
     // Bug #1: boardMutex_ is unlocked BEFORE calling rebuildPatchManagerBanks() (no deadlock!).
@@ -1745,10 +2025,10 @@ suite::HardwareRomInfo OpenJX8PProcessor::buildHardwareRomInfo() const {
     info.sha256 = juce::String(loadedRomSha256_);
     info.crc32Hex = board_.hasRoms() ? juce::String::formatted("0x%08X", loadedRomCrc32_) : "Standalone";
     info.firmwareRevision = board_.hasRoms()
-        ? "JX-8P v2.1 Dual-CPU (HD6303R + 8031)"
-        : "Standalone Silicon Mode (6x DCO + IR3R05 + MN3009/MN3101)";
+        ? "JX-8P v2.1 Dual-CPU (4x HD6303R + 8031, 24 Voices)"
+        : "Standalone Silicon Mode (24x DCO + IR3R05 + MN3009/MN3101)";
     info.dspTelemetry = juce::String::formatted(
-        "6x IR3R05 VCF + MN3009/MN3101 BBD Chorus | Load %.1f%%", lastCpuPct_);
+        "24x IR3R05 VCF + MN3009/MN3101 BBD Chorus | Load %.1f%%", lastCpuPct_);
     return info;
 }
 
@@ -1779,7 +2059,7 @@ void OpenJX8PProcessor::tapButton(jx8p::JX8PBoard::Button btn) {
     ApvtsSyncBundle bundle;
     {
         std::lock_guard<std::mutex> lock(boardMutex_);
-        if (board_.hasRoms()) board_.tapButton(btn, 35.0);
+        if (board_.hasRoms()) forEachBoardLocked([&](auto& b) { b.tapButton(btn, 35.0); });
         if (!board_.hasRoms()) applyStandalonePanelButtonLocked(btn, true);
         bundle = captureEngineToApvtsLocked();
         refreshSnapshotLocked();
@@ -2171,7 +2451,11 @@ void OpenJX8PProcessor::refreshSnapshotLocked() {
         s.dco2Wave = board_.analog().getDcoWave(1);
         s.xmodMode = board_.analog().getXModMode();
         s.hpfStep = board_.analog().getHpfStep();
-        for (int v = 0; v < 6; ++v) s.voices[size_t(v)] = board_.analog().getVoiceTelemetry(v);
+        for (int b = 0; b < kHwBoardCount; ++b) {
+            for (int v = 0; v < kHwVoicesPerBoard; ++v) {
+                s.voices[size_t(b * kHwVoicesPerBoard + v)] = boards_[size_t(b)]->analog().getVoiceTelemetry(v);
+            }
+        }
         board_.analog().copyScopeSamples(s.scope.data(), 1024);
         const auto curNm = board_.getCurrentToneName();
         copyCString(s.activeProgramName, curNm.c_str());
@@ -2214,7 +2498,7 @@ void OpenJX8PProcessor::refreshSnapshotLocked() {
         s.dco2Wave = standalone_.analog().getDcoWave(1);
         s.xmodMode = standalone_.analog().getXModMode();
         s.hpfStep = standalone_.analog().getHpfStep();
-        for (int v = 0; v < 6; ++v) s.voices[size_t(v)] = standalone_.analog().getVoiceTelemetry(v);
+        for (int v = 0; v < kTotalVoices; ++v) s.voices[size_t(v)] = standalone_.getVoiceTelemetry(v);
         standalone_.analog().copyScopeSamples(s.scope.data(), 1024);
         const auto curNm = standalone_.getCurrentToneName();
         copyCString(s.activeProgramName, curNm.c_str());
@@ -2336,6 +2620,8 @@ void OpenJX8PProcessor::applyExtendedSettings(const suite::ExtendedSettings& nex
     {
         std::lock_guard<std::mutex> lock(boardMutex_);
         standalone_.setMasterTuneHz(extSettings_.rt.masterTuneA4Hz);
+        standalone_.setPolyphonyLimit(extSettings_.rt.polyphonyLimit);
+        forEachBoardLocked([&](auto& b) { b.analogMut().setMasterTuneHz(extSettings_.rt.masterTuneA4Hz); });
         refreshSnapshotLocked();
     }
     lastSession_.markDirty();
@@ -2525,10 +2811,10 @@ bool OpenJX8PProcessor::loadPatchRecord(const suite::PatchRecord& rec) {
             std::lock_guard<std::mutex> lock(boardMutex_);
             if (!board_.getCartridgeInserted()) return false;
             const int slot = std::clamp(rec.slotIndex, 0, 31);
-            if (board_.hasRoms()) board_.selectCartridgeSlot(slot);
+            if (board_.hasRoms()) forEachBoardLocked([&](auto& b) { b.selectCartridgeSlot(slot); });
             if (!board_.hasRoms()) {
                 standalone_.loadTone59(cartSramTones_[size_t(slot)], 0, uint8_t(slot));
-                board_.restoreEditTone59(cartSramTones_[size_t(slot)]);
+                forEachBoardLocked([&](auto& b) { b.restoreEditTone59(cartSramTones_[size_t(slot)]); });
             }
             activeBankId_ = "cartridge";
             activeBankName_ = "M-16C Cartridge";
@@ -2562,8 +2848,8 @@ bool OpenJX8PProcessor::loadPatchRecord(const suite::PatchRecord& rec) {
             const bool useCartSlot = isAlanM && board_.hasRoms() && rec.slotIndex < 32
                 && std::memcmp(board_.cartRam().data() + 0x0A0 + size_t(rec.slotIndex) * 59,
                                tone.data(), 59) == 0;
-            if (useCartSlot) board_.selectCartridgeSlot(rec.slotIndex);
-            if (!useCartSlot) board_.pushTone59ToHardware(tone);
+            if (useCartSlot) forEachBoardLocked([&](auto& b) { b.selectCartridgeSlot(rec.slotIndex); });
+            if (!useCartSlot) forEachBoardLocked([&](auto& b) { b.pushTone59ToHardware(tone); });
             activeBankId_ = bb.id;
             activeBankName_ = bb.name;
             activeBankSlot_ = rec.slotIndex;
@@ -2641,7 +2927,7 @@ void OpenJX8PProcessor::initPatch() {
     {
         std::lock_guard<std::mutex> lock(boardMutex_);
         standalone_.loadTone59(initTone, standalone_.getActiveBank(), standalone_.getActiveToneNum());
-        board_.pushTone59ToHardware(initTone);
+        forEachBoardLocked([&](auto& b) { b.pushTone59ToHardware(initTone); });
         bundle = captureEngineToApvtsLocked();
         refreshSnapshotLocked();
     }
@@ -2813,7 +3099,7 @@ void OpenJX8PProcessor::applyPatchStateBlock(const juce::MemoryBlock& mb, bool p
         jx8p::JX8PSysex::sanitizeTone59(tone);
         std::lock_guard<std::mutex> lock(boardMutex_);
         standalone_.loadTone59(tone, standalone_.getActiveBank(), standalone_.getActiveToneNum());
-        board_.pushTone59ToHardware(tone);
+        forEachBoardLocked([&](auto& b) { b.pushTone59ToHardware(tone); });
         bundle = captureEngineToApvtsLocked();
         refreshSnapshotLocked();
         haveTone = true;

@@ -228,10 +228,10 @@ void Pg800Panel::syncFromSnapshot(const JX8PUiSnapshot& snap) {
                    || (std::abs(snap.peakR - lastSnap_.peakR) > 0.002f)
                    || (snap.params != lastSnap_.params);
     if (!telemDirty) {
-        for (int v = 0; v < 6; ++v) {
-            if (snap.voices[size_t(v)].active != lastSnap_.voices[size_t(v)].active
-                || std::abs(snap.voices[size_t(v)].vcaCv - lastSnap_.voices[size_t(v)].vcaCv) > 0.01f
-                || snap.voices[size_t(v)].active) {
+        for (size_t v = 0; v < snap.voices.size(); ++v) {
+            if (snap.voices[v].active != lastSnap_.voices[v].active
+                || std::abs(snap.voices[v].vcaCv - lastSnap_.voices[v].vcaCv) > 0.01f
+                || snap.voices[v].active) {
                 telemDirty = true;
                 break;
             }
@@ -386,8 +386,8 @@ void Pg800Panel::paintTelemetryBay(juce::Graphics& g, juce::Rectangle<float> are
     g.setColour(Palette::kTopBarMuted);
     g.setFont(look_.monoMedium(9.2f));
     const juce::String engTxt = lastSnap_.romLoaded
-        ? "DUAL-CPU v2.1 (HD6303R + 8031)"
-        : "STANDALONE SILICON (6x IR3R05)";
+        ? "DUAL-CPU v2.1 (4x6 = 24 VOICES)"
+        : "STANDALONE SILICON (24x IR3R05)";
     g.drawText(engTxt, inner.removeFromTop(14.0f), juce::Justification::centredLeft, false);
     inner.removeFromTop(6.0f);
 
@@ -423,38 +423,52 @@ void Pg800Panel::paintTelemetryBay(juce::Graphics& g, juce::Rectangle<float> are
 
     inner.removeFromTop(12.0f);
 
-    // 2) 6-Voice IR3R05 VCF / VCA Activity Meters
+    // 2) 24-Voice IR3R05 VCF / VCA Activity Matrix (2 columns x 12 voices)
+    int activeVoices = 0;
+    for (const auto& vt : lastSnap_.voices) {
+        if (vt.active) ++activeVoices;
+    }
+    const auto hdrRow = inner.removeFromTop(14.0f);
     g.setColour(Palette::kSilverInk.withAlpha(0.85f));
     g.setFont(look_.condensedBold(10.5f).withExtraKerningFactor(0.08f));
-    g.drawText("6-VOICE IR3R05 VCF / VCA MATRIX", inner.removeFromTop(14.0f), juce::Justification::centredLeft, false);
+    g.drawText("24-VOICE IR3R05 VCF / VCA", hdrRow, juce::Justification::centredLeft, false);
+    g.setColour(activeVoices > 0 ? Palette::kVfdEmerald : Palette::kTopBarMuted);
+    g.setFont(look_.monoMedium(9.2f));
+    g.drawText(juce::String(activeVoices) + "/24", hdrRow, juce::Justification::centredRight, false);
     inner.removeFromTop(4.0f);
 
     const auto voiceBox = inner.removeFromTop(136.0f);
-    const float rowH = voiceBox.getHeight() / 6.0f;
-    for (int v = 0; v < 6; ++v) {
-        const auto row = juce::Rectangle<float>(voiceBox.getX(), voiceBox.getY() + float(v) * rowH,
-                                                voiceBox.getWidth(), rowH - 3.0f);
+    constexpr float kColGap = 8.0f;
+    const float colW = (voiceBox.getWidth() - kColGap) * 0.5f;
+    const float rowH = voiceBox.getHeight() / 12.0f;
+    for (int v = 0; v < 24; ++v) {
+        const int col = v / 12;
+        const int r = v % 12;
+        const auto cell = juce::Rectangle<float>(
+            voiceBox.getX() + float(col) * (colW + kColGap),
+            voiceBox.getY() + float(r) * rowH,
+            colW, rowH - 1.5f);
         const auto& vt = lastSnap_.voices[size_t(v)];
         g.setColour(vt.active ? Palette::kVfdEmerald : Palette::kTopBarMuted);
-        g.setFont(look_.monoMedium(9.5f));
-        g.drawText("V" + juce::String(v + 1), row.getX(), row.getY(), 22.0f, row.getHeight(),
+        g.setFont(look_.monoMedium(8.0f));
+        g.drawText(juce::String::formatted("V%02d", v + 1), cell.getX(), cell.getY(), 22.0f, cell.getHeight(),
                    juce::Justification::centredLeft, false);
 
-        const float barX = row.getX() + 26.0f;
-        const float barW = row.getWidth() - 28.0f;
-        const float subH = (row.getHeight() - 3.0f) * 0.5f;
+        const float barX = cell.getX() + 23.0f;
+        const float barW = cell.getWidth() - 24.0f;
+        const float subH = (cell.getHeight() - 2.0f) * 0.5f;
 
         // VCF cutoff bar (cerulean)
         g.setColour(juce::Colour(0xff141c1a));
-        g.fillRoundedRectangle(barX, row.getY() + 1.0f, barW, subH, 1.5f);
+        g.fillRoundedRectangle(barX, cell.getY() + 0.5f, barW, subH, 1.0f);
         g.setColour(Palette::kCeruleanInk);
-        g.fillRoundedRectangle(barX, row.getY() + 1.0f, barW * std::clamp(vt.vcfCv, 0.0f, 1.0f), subH, 1.5f);
+        g.fillRoundedRectangle(barX, cell.getY() + 0.5f, barW * std::clamp(vt.vcfCv, 0.0f, 1.0f), subH, 1.0f);
 
         // VCA level bar (emerald phosphor)
         g.setColour(juce::Colour(0xff141c1a));
-        g.fillRoundedRectangle(barX, row.getY() + subH + 3.0f, barW, subH, 1.5f);
+        g.fillRoundedRectangle(barX, cell.getY() + subH + 1.5f, barW, subH, 1.0f);
         g.setColour(Palette::kVfdEmerald);
-        g.fillRoundedRectangle(barX, row.getY() + subH + 3.0f, barW * std::clamp(vt.vcaCv, 0.0f, 1.0f), subH, 1.5f);
+        g.fillRoundedRectangle(barX, cell.getY() + subH + 1.5f, barW * std::clamp(vt.vcaCv, 0.0f, 1.0f), subH, 1.0f);
     }
 
     inner.removeFromTop(10.0f);

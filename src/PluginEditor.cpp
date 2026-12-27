@@ -40,7 +40,7 @@ juce::String tooltipForMembranePad(jx8p::JX8PBoard::Button b) {
         case B::Midi:         return "MIDI Configuration — Select MIDI function code (11..26)";
         case B::Name:         return "Tone Name — Edit the 10-character tone name";
         case B::Edit:         return "Parameter Edit — Enter 2-digit parameter number (11..95) and adjust via EDIT slider";
-        case B::Poly:         return "Key Mode: Poly (6-Voice Polyphonic; press again for Poly 2)";
+        case B::Poly:         return "Key Mode: Poly (24-Voice Polyphonic; press again for Poly 2)";
         case B::Unison:       return "Key Mode: Unison (Stacked Voices; press again for Unison 2)";
         case B::Solo:         return "Key Mode: Solo (Monophonic; press again for Solo 2)";
         case B::AtVibrato:    return "Aftertouch -> LFO Vibrato On / Off";

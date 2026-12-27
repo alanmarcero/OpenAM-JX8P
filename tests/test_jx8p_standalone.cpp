@@ -437,6 +437,72 @@ int main() {
               "Standalone VCF DAC matches CPU B FREQ 54 = 2240 and 320 codes/octave key follow from C2");
     }
 
+    // 17) 24-voice polyphony in Standalone Silicon: 24 simultaneous notes with zero stealing,
+    //     finite non-silent audio, unchanged single-voice loudness, and 12-note Unison (24 voices)
+    {
+        auto tone = JX8PSysex::makeInitTone();
+        tone[34] = 110; // VCF open
+        tone[43] = 0;   // Chorus off for exact single-voice reference check
+        tone[52] = 0;   // ENV2 instant attack
+        tone[54] = 127; // ENV2 full sustain
+        tone[55] = 12;  // ENV2 short release
+        tone[58] = 96;  // VCA follows ENV2
+
+        JX8PStandaloneEngine poly24;
+        poly24.setSampleRate(48000.0);
+        poly24.loadTone59(tone, 2, 0);
+        poly24.setKeyAssignMode(0); // Poly 1
+
+        // Single-voice reference peak on bank 0 while banks 1..3 stay idle
+        poly24.noteOn(60, 110);
+        bool fin1 = true;
+        const float singlePeak = renderPeakAndVerifyFinite(poly24, 1024, fin1);
+        const bool extraBanksIdle = !poly24.analogBank(1).hasActiveOutput()
+                                 && !poly24.analogBank(2).hasActiveOutput()
+                                 && !poly24.analogBank(3).hasActiveOutput();
+        poly24.allNotesOff();
+        poly24.reset();
+        poly24.loadTone59(tone, 2, 0);
+
+        // Hold 24 distinct chromatic notes simultaneously (MIDI 48..71)
+        for (int i = 0; i < 24; ++i) poly24.noteOn(48 + i, 100);
+        bool fin24 = true;
+        const float chordPeak = renderPeakAndVerifyFinite(poly24, 2048, fin24);
+        int activeTelem = 0;
+        int distinctFreqs = 0;
+        double prevHz = 0.0;
+        for (int v = 0; v < 24; ++v) {
+            const auto vt = poly24.getVoiceTelemetry(v);
+            if (vt.active && vt.vcaCv > 0.5f) ++activeTelem;
+            if (vt.freq1Hz > prevHz * 1.02) {
+                ++distinctFreqs;
+                prevHz = vt.freq1Hz;
+            }
+        }
+        const int reportedActive = poly24.activeVoiceCount();
+        for (int i = 0; i < 24; ++i) poly24.noteOff(48 + i);
+        bool finRel = true;
+        (void)renderPeakAndVerifyFinite(poly24, 48000, finRel);
+        const int afterRelActive = poly24.activeVoiceCount();
+        std::printf("  24-voice poly: singlePk=%.4f chordPk=%.4f active=%d/%d distinct=%d afterRel=%d\n",
+                    singlePeak, chordPeak, reportedActive, activeTelem, distinctFreqs, afterRelActive);
+        check(fin1 && singlePeak > 0.05f && extraBanksIdle,
+              "Single voice plays at full loudness on bank 0 while banks 1..3 remain idle");
+        check(fin24 && finRel && chordPeak > 0.1f && chordPeak <= 1.0001f
+                  && reportedActive == 24 && activeTelem == 24 && distinctFreqs == 24 && afterRelActive == 0,
+              "24 simultaneous polyphonic notes sound across all 4 banks without stealing and release cleanly");
+
+        // Unison 1: 12 simultaneous notes use all 24 voices (2 detuned voices per note)
+        poly24.reset();
+        poly24.loadTone59(tone, 2, 0);
+        poly24.setKeyAssignMode(1); // Unison 1
+        for (int i = 0; i < 12; ++i) poly24.noteOn(48 + i, 100);
+        bool finUni = true;
+        const float uniPeak = renderPeakAndVerifyFinite(poly24, 1024, finUni);
+        check(finUni && uniPeak > 0.1f && poly24.activeVoiceCount() == 24,
+              "Unison 1 supports 12 simultaneous detuned note pairs (24 active voices)");
+    }
+
     std::printf("=== test_jx8p_standalone: %s (%d failures) ===\n", gFails == 0 ? "PASS" : "FAIL", gFails);
     return gFails == 0 ? 0 : 1;
 }

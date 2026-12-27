@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.0.5
+- Raised polyphony to 24 voices in both Standalone Silicon mode (4x 6-voice `JX8PAnalog` banks feeding the shared HPF and `MN3009`/`MN3101` stereo BBD chorus) and Hardware ROM mode (4 synchronized 6-voice `JX8PBoard` instances with idle board sleep, exact Note On/Off ownership tracking, 12-note Unison pairs, and unchanged single-voice loudness).
+- Updated the PG-800 Live Silicon Telemetry bay and tooltips to show all 24 IR3R05 voices.
+- Fixed Windows CI packaging and `pluginval` to explicitly validate and zip `build\OpenJX8P_artefacts\Release\VST3\OpenAM-JX8P.vst3` (asserting a non-empty `x86_64-win` VST3 binary and checking `$LASTEXITCODE`).
+
 ## 2.0.4
 - Connected the `Show Tooltips` setting dynamically to the editor tooltip window and improved `75%` zoom parameter-table legibility.
 - Direct value entry pre-fills and parses formatted parameter text, popup menus anchor to their target controls, and resetting to default clears active MIDI CC overrides.

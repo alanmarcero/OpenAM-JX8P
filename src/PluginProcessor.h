@@ -76,7 +76,7 @@ struct JX8PUiSnapshot {
     jx8p::JX8PAnalog::XMod xmodMode = jx8p::JX8PAnalog::XMod::Off;
     int hpfStep = 0;
 
-    std::array<jx8p::JX8PAnalog::VoiceTelemetry, 6> voices{};
+    std::array<jx8p::JX8PAnalog::VoiceTelemetry, 24> voices{};
     std::array<float, 1024> scope{};
     float peakL = 0.0f;
     float peakR = 0.0f;
@@ -132,7 +132,7 @@ struct JX8PUiSnapshotPod {
     jx8p::JX8PAnalog::Wave dco2Wave = jx8p::JX8PAnalog::Wave::Saw;
     jx8p::JX8PAnalog::XMod xmodMode = jx8p::JX8PAnalog::XMod::Off;
     int hpfStep = 0;
-    std::array<jx8p::JX8PAnalog::VoiceTelemetry, 6> voices{};
+    std::array<jx8p::JX8PAnalog::VoiceTelemetry, 24> voices{};
     std::array<float, 1024> scope{};
     float peakL = 0.0f;
     float peakR = 0.0f;
@@ -326,9 +326,34 @@ private:
     void sendMidiToActiveEngineLocked(const juce::MidiMessage& msg, const suite::RtSettings& rt);
     void sendPanicLocked();
 
+    static constexpr int kHwBoardCount = 4;
+    static constexpr int kHwVoicesPerBoard = 6;
+    static constexpr int kTotalVoices = kHwBoardCount * kHwVoicesPerBoard;
+
+    template <typename Fn>
+    void forEachBoardLocked(Fn&& fn) {
+        for (auto& b : boards_) fn(*b);
+    }
+    void wakeExpansionBoardsLocked(double ms = 50.0) noexcept;
+    bool shouldStepExpansionBoardLocked(int boardIdx) const noexcept;
+    int  chooseHwBoardForNoteOnLocked(bool isUnison, int maxBoards) noexcept;
+    void routeHwNoteOnLocked(uint8_t statusByte, int note, uint8_t vel, bool isLocalKey, int polyLimit);
+    void routeHwNoteOffLocked(uint8_t statusByte, int note, uint8_t vel, bool isLocalKey);
+    void releaseHwSustainedNotesLocked();
+    void releaseExpansionBoardNotesLocked();
+    void clearHwVoiceRoutingLocked() noexcept;
+
     mutable std::mutex boardMutex_;
-    jx8p::JX8PBoard board_;
+    std::array<std::unique_ptr<jx8p::JX8PBoard>, kHwBoardCount> boards_;
+    jx8p::JX8PBoard& board_;
     jx8p::JX8PStandaloneEngine standalone_;
+    std::array<int8_t, 128> hwNoteBoard_{};
+    std::array<bool, 128> hwNoteHeld_{};
+    std::array<bool, 128> hwNoteSustained_{};
+    std::array<int, kHwBoardCount> hwBoardNoteCount_{};
+    std::array<int, kHwBoardCount> hwBoardSyncSamples_{};
+    int hwStealRobin_ = 0;
+    bool hwHoldPedal_ = false;
     std::vector<BundledPresetBank> bundledBanks_;
     std::array<jx8p::Tone59, 32> internalSramTones_{};
     std::array<jx8p::Tone59, 32> cartSramTones_{};

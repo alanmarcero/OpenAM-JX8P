@@ -243,6 +243,11 @@ void JX8PBoard::runMilliseconds(double ms) {
 }
 
 void JX8PBoard::processAudio(float* outL, float* outR, int numSamples, float masterGain) {
+    processAudioWithExtraSum(outL, outR, numSamples, nullptr, masterGain);
+}
+
+void JX8PBoard::processAudioWithExtraSum(float* outL, float* outR, int numSamples,
+                                         const float* extraVoiceSum, float masterGain) {
     if (!outL || numSamples <= 0) return;
     if (!hasRoms()) {
         std::memset(outL, 0, size_t(numSamples) * sizeof(float));
@@ -266,11 +271,52 @@ void JX8PBoard::processAudio(float* outL, float* outR, int numSamples, float mas
         }
         const int n = std::min(subBlockLeft_, numSamples - i);
         for (int s = 0; s < n; ++s) {
+            float voiceSum = analog_.renderVoiceSum();
+            if (extraVoiceSum != nullptr) voiceSum += extraVoiceSum[i + s];
             float l = 0.0f;
             float r = 0.0f;
-            analog_.renderSample(l, r);
+            analog_.renderPostMix(voiceSum, l, r);
             outL[i + s] = std::clamp(l * masterGain, -1.0f, 1.0f);
             if (outR && outR != outL) outR[i + s] = std::clamp(r * masterGain, -1.0f, 1.0f);
+        }
+        subBlockLeft_ -= n;
+        i += n;
+    }
+}
+
+void JX8PBoard::processVoiceSum(float* voiceSumOut, int numSamples, bool accumulate) {
+    if (!voiceSumOut || numSamples <= 0) return;
+    if (!hasRoms()) {
+        if (!accumulate) std::memset(voiceSumOut, 0, size_t(numSamples) * sizeof(float));
+        return;
+    }
+
+    const double cyclesPerSample = HD6303R::kEClockHz / sampleRate_;
+    constexpr int kSubBlock = 16;
+    int i = 0;
+    while (i < numSamples) {
+        if (subBlockLeft_ == 0) {
+            cpuCycleAccum_ += cyclesPerSample * double(kSubBlock);
+            const int runCyc = int(cpuCycleAccum_);
+            if (runCyc > 0) {
+                cpuCycleAccum_ -= double(runCyc);
+                stepBothCpus(runCyc);
+            }
+            subBlockLeft_ = kSubBlock;
+        }
+        const int n = std::min(subBlockLeft_, numSamples - i);
+        if (!analog_.hasActiveOutput()) {
+            analog_.snapGlobalSmoothing();
+            if (!accumulate) std::memset(voiceSumOut + i, 0, size_t(n) * sizeof(float));
+            subBlockLeft_ -= n;
+            i += n;
+            continue;
+        }
+        if (accumulate) {
+            for (int s = 0; s < n; ++s) voiceSumOut[i + s] += analog_.renderVoiceSum();
+        }
+        if (!accumulate) {
+            for (int s = 0; s < n; ++s) voiceSumOut[i + s] = analog_.renderVoiceSum();
         }
         subBlockLeft_ -= n;
         i += n;

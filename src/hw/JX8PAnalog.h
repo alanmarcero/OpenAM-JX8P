@@ -64,6 +64,13 @@ public:
 
     // ---- Audio rendering ----
     void renderSample(float& outL, float& outR);
+    float renderVoiceSum();
+    void renderPostMix(float voiceSum, float& outL, float& outR);
+
+    bool hasActiveOutput() const noexcept;
+    void syncGlobalsFrom(const JX8PAnalog& src) noexcept;
+    void snapGlobalSmoothing() noexcept;
+    void seedBankVariance(int bankIndex) noexcept;
 
     // ---- Hardware inspection / telemetry ----
     uint16_t getShChannel(uint8_t p1Chan) const { return sh_[p1Chan]; }

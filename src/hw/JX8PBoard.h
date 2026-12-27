@@ -81,7 +81,15 @@ public:
 
     // ---- Audio + Dual-CPU Execution ----
     void processAudio(float* outL, float* outR, int numSamples, float masterGain = 1.0f);
+    void processAudioWithExtraSum(float* outL, float* outR, int numSamples,
+                                  const float* extraVoiceSum, float masterGain = 1.0f);
+    void processVoiceSum(float* voiceSumOut, int numSamples, bool accumulate = false);
     void runMilliseconds(double ms);
+    bool hasPendingControlWork() const noexcept {
+        return cpuA_.pendingRxCount() > 0 || cpuB_.pendingRxCount() > 0
+            || pg800Active_ || !pg800Queue_.empty();
+    }
+    bool hasActiveVoiceAudio() const noexcept { return analog_.hasActiveOutput(); }
 
     // ---- External MIDI IN / OUT ----
     void sendMidiBytes(const uint8_t* data, size_t len);
