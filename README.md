@@ -10,7 +10,7 @@ Cross-platform JUCE 8 emulator of the **1985 JX-8P** dual-CPU programmable analo
 
 ![OpenAM-JX8P 1985 JX-8P front panel](docs/screenshots/preview.png)
 
-[Install plugins with OpenVST Manager](https://github.com/alanmarcero/alan-m-OpenVSTManager-releases/releases/latest) | [All plugins at alanmarcero.com/plugins](https://alanmarcero.com/plugins)
+[Install plugins with OpenVST Manager](https://github.com/alanmarcero/alan-m-OpenVSTManager/releases/latest) | [All plugins at alanmarcero.com/plugins](https://alanmarcero.com/plugins)
 
 ## Built-in May 1985 PG-800 Programmer
 
