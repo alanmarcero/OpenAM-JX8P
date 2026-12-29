@@ -1,18 +1,36 @@
-/* SPDX-License-Identifier: MPL-2.0 */
+// SPDX-License-Identifier: AGPL-3.0-or-later
 #include "ui/Pg800Panel.h"
 #include <algorithm>
 #include <cmath>
 
 namespace jx8p_ui {
 
+namespace {
+
+constexpr const char* kToneAlphabet = " ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-+*/.,:;'?!()[]<>";
+constexpr int kToneAlphabetLen = 54;
+
+int findAlphabetIndex(char ch) noexcept {
+    const char upper = (ch >= 'a' && ch <= 'z') ? static_cast<char>(ch - ('a' - 'A')) : ch;
+    int idx = 0;
+    while (idx < kToneAlphabetLen) {
+        if (kToneAlphabet[idx] == upper) return idx;
+        ++idx;
+    }
+    return 0;
+}
+
+} // namespace
+
 Pg800Panel::Pg800Panel(OpenJX8PProcessor& proc, const JX8PLook& look)
     : proc_(proc), look_(look) {
     setOpaque(true);
-    setTitle("PG-800 Programmer Deck");
+    setTitle("PG-800 Synthesizer Programmer");
 
     const auto& specs = jx8p::toneParamSpecs();
-    for (size_t i = 0; i < specs.size(); ++i) {
-        const auto& sp = specs[i];
+    size_t specIdx = 0;
+    while (specIdx < specs.size()) {
+        const auto& sp = specs[specIdx];
         JX8PControl::Style st = JX8PControl::Style::Slider;
         float defNorm = float(sp.defaultVal7) / 127.0f;
         if (sp.kind == jx8p::Pg800ControlKind::RotaryKnob) st = JX8PControl::Style::RotaryKnob;
@@ -22,74 +40,104 @@ Pg800Panel::Pg800Panel(OpenJX8PProcessor& proc, const JX8PLook& look)
             defNorm = float(step) / float(sp.numSteps - 1);
         }
         auto* ctrl = new JX8PControl(look_, sp.apvtsId, sp.shortLabel, st, defNorm, sp.numSteps, sp.stepLabels);
-        wireControl(ctrl, int(i));
+        wireControl(ctrl, int(specIdx));
         ownedControls_.add(ctrl);
-        toneControls_[i] = ctrl;
+        toneControls_[specIdx] = ctrl;
         allControls_.push_back(ctrl);
         addAndMakeVisible(ctrl);
+        ++specIdx;
     }
 
-    // Level 2 & System controls integrated cleanly beside FUNCTION / PG-800 brand bay.
-    bendLfoCtrl_ = new JX8PControl(look_, "bend_lfo_depth", "BEND LFO",
-                                   JX8PControl::Style::CompactSlider, 40.0f / 127.0f);
-    wireLevel2Control(bendLfoCtrl_);
+    // Level-2 & System controls mounted directly on the PG-800 panel so 100% of synthesis
+    // and voice-assignment parameters are hands-on above the keybed.
+    bendLfoCtrl_ = new JX8PControl(look_, "bend_lfo_depth", "BEND",
+                                   JX8PControl::Style::Slider, 40.0f / 127.0f);
+    wireAuxControl(bendLfoCtrl_);
     ownedControls_.add(bendLfoCtrl_);
     allControls_.push_back(bendLfoCtrl_);
     addAndMakeVisible(bendLfoCtrl_);
 
+    keyAssignCtrl_ = new JX8PControl(look_, "key_assign_mode", "ASSIGN",
+                                     JX8PControl::Style::DetentedSwitch, 0.0f, 6,
+                                     std::array<const char*, 6>{ "P1", "U1", "S1", "P2", "U2", "S2" });
+    wireAuxControl(keyAssignCtrl_);
+    ownedControls_.add(keyAssignCtrl_);
+    allControls_.push_back(keyAssignCtrl_);
+    addAndMakeVisible(keyAssignCtrl_);
+
+    atModeCtrl_ = new JX8PControl(look_, "aftertouch_mode", "AFTER",
+                                  JX8PControl::Style::DetentedSwitch, 0.0f, 4,
+                                  std::array<const char*, 6>{ "OFF", "VIB", "BRIL", "VOL", nullptr, nullptr });
+    wireAuxControl(atModeCtrl_);
+    ownedControls_.add(atModeCtrl_);
+    allControls_.push_back(atModeCtrl_);
+    addAndMakeVisible(atModeCtrl_);
+
     uniDetuneCtrl_ = new JX8PControl(look_, "unison_detune", "UNI DET",
-                                     JX8PControl::Style::CompactSlider, 12.0f / 127.0f);
-    wireLevel2Control(uniDetuneCtrl_);
+                                     JX8PControl::Style::Slider, 12.0f / 127.0f);
+    wireAuxControl(uniDetuneCtrl_);
     ownedControls_.add(uniDetuneCtrl_);
     allControls_.push_back(uniDetuneCtrl_);
     addAndMakeVisible(uniDetuneCtrl_);
 
     masterTuneCtrl_ = new JX8PControl(look_, "master_tune", "A4 TUNE",
                                       JX8PControl::Style::RotaryKnob, 0.5f);
-    wireLevel2Control(masterTuneCtrl_);
+    wireAuxControl(masterTuneCtrl_);
     ownedControls_.add(masterTuneCtrl_);
     allControls_.push_back(masterTuneCtrl_);
     addAndMakeVisible(masterTuneCtrl_);
 
-    // PG-800 FUNCTION pushbuttons + hardware utility switches.
-    auto setupBtn = [this](SafeHardwareButton& b, juce::Colour bg, juce::Colour ink) {
+    turboMidiCtrl_ = new JX8PControl(look_, "turbo_midi", "SERIAL",
+                                     JX8PControl::Style::DetentedSwitch, 1.0f, 2,
+                                     std::array<const char*, 6>{ "STD", "FAST", nullptr, nullptr, nullptr, nullptr });
+    wireAuxControl(turboMidiCtrl_);
+    ownedControls_.add(turboMidiCtrl_);
+    allControls_.push_back(turboMidiCtrl_);
+    addAndMakeVisible(turboMidiCtrl_);
+
+    auto setupBtn = [this](SafeHardwareButton& b, juce::Colour bg, juce::Colour ink, const juce::String& tip) {
         b.setColour(juce::TextButton::buttonColourId, bg);
         b.setColour(juce::TextButton::textColourOffId, ink);
         b.setColour(juce::TextButton::textColourOnId, Palette::kVfdCore);
+        b.setTooltip(tip);
         b.setWantsKeyboardFocus(false);
         addAndMakeVisible(b);
     };
 
-    setupBtn(manualBtn_, Palette::kOffWhitePad, Palette::kPadDarkInk);
-    manualBtn_.setTooltip("PG-800 Manual — Send all current PG-800 control positions to the synthesizer");
-    manualBtn_.onClick = [this]() { proc_.sendPg800ManualMode(); };
-
-    setupBtn(writeBtn_, Palette::kCoralPad, Palette::kCoralInk);
-    writeBtn_.setTooltip("PG-800 Write — Arm tone memory write on the synthesizer");
-    writeBtn_.onClick = [this]() { proc_.tapButton(jx8p::JX8PBoard::Button::Write); };
-
-    setupBtn(auditionBtn_, Palette::kTopBarSurface, Palette::kSilverInk);
-    auditionBtn_.setTooltip("Toggle C-Major Audition Chord");
-    auditionBtn_.setClickingTogglesState(true);
-    auditionBtn_.onClick = [this]() { proc_.triggerAuditionChord(auditionBtn_.getToggleState()); };
-
-    setupBtn(cartToggleBtn_, Palette::kTopBarSurface, Palette::kSilverInk);
-    cartToggleBtn_.setTooltip("Insert or Eject Virtual M-16C Memory Cartridge");
-    cartToggleBtn_.setClickingTogglesState(true);
-    cartToggleBtn_.setToggleState(true, juce::dontSendNotification);
-    cartToggleBtn_.onClick = [this]() {
-        const bool in = cartToggleBtn_.getToggleState();
-        cartToggleBtn_.setButtonText(in ? "M-16C IN" : "M-16C OUT");
-        proc_.setCartridgeInserted(in);
+    setupBtn(manualBtn_, Palette::kOffWhitePad, Palette::kPadDarkInk,
+             "PG-800 Manual — Transmit all current PG-800 control positions to the synthesizer");
+    manualBtn_.onClick = [this]() {
+        proc_.sendPg800ManualMode();
+        setHoverReadout("MANUAL: Panel values active");
     };
 
-    setupBtn(protectBtn_, Palette::kTopBarSurface, Palette::kSilverInk);
-    protectBtn_.setTooltip("Toggle Rear-Panel Memory Protect Switch");
-    protectBtn_.setClickingTogglesState(true);
-    protectBtn_.onClick = [this]() {
-        const bool prot = protectBtn_.getToggleState();
-        protectBtn_.setButtonText(prot ? "PROT ON" : "PROTECT");
-        proc_.setInternalProtect(prot);
+    setupBtn(writeBtn_, Palette::kCoralPad, Palette::kCoralInk,
+             "PG-800 Write — Arm tone memory write on the synthesizer");
+    writeBtn_.onClick = [this]() {
+        proc_.tapButton(jx8p::JX8PBoard::Button::Write);
+        setHoverReadout("WRITE: Select target tone pad 1..32");
+        if (onPatchMutated) onPatchMutated();
+    };
+
+    setupBtn(peekBtn_, Palette::kYellowPad.darker(0.18f), Palette::kYellowInk,
+             "PEEK Mode — Inspect stored parameter values without mutating the active tone");
+    peekBtn_.setClickingTogglesState(false);
+    peekBtn_.onClick = [this]() { setPeekMode(!peekMode_); };
+
+    setupBtn(initBtn_, Palette::kTopBarSurface, Palette::kSilverInk,
+             "Scratch Init Tone — Initialize clean dual-DCO starter patch (respects locked params)");
+    initBtn_.onClick = [this]() {
+        proc_.initPatch();
+        setHoverReadout("INIT: Loaded clean dual-DCO starter tone");
+        if (onPatchMutated) onPatchMutated();
+    };
+
+    setupBtn(randBtn_, Palette::kSkyBluePad.darker(0.20f), Palette::kSkyBlueInk,
+             "Randomize Tone — Generate musically useful variation (respects locked params)");
+    randBtn_.onClick = [this]() {
+        proc_.mutateCurrentPatch(0.35f);
+        setHoverReadout("RAND: Generated new tone variation");
+        if (onPatchMutated) onPatchMutated();
     };
 }
 
@@ -118,12 +166,46 @@ void Pg800Panel::wireControl(JX8PControl* ctrl, int specIdx) {
         const auto& sp = jx8p::toneParamSpecs()[size_t(specIdx)];
         const int v = int(lastSnap_.params[sp.paramIndex]);
         const juce::String fmt = juce::String(jx8p::formatToneParamValue(sp, v));
-        if (entered) setHoverReadout(juce::String(sp.editCode) + " " + sp.fullName + ": " + fmt);
+        const juce::String prefix = peekMode_ ? "[PEEK] " : "";
+        if (entered) setHoverReadout(prefix + juce::String(sp.editCode) + " " + sp.fullName + ": " + fmt);
         if (onParamHover) onParamHover(id, lbl, fmt, entered);
+    };
+    ctrl->onPeekInspect = [this, specIdx](const juce::String&) {
+        const auto& sp = jx8p::toneParamSpecs()[size_t(specIdx)];
+        const int v = int(lastSnap_.params[sp.paramIndex]);
+        const juce::String fmt = juce::String(jx8p::formatToneParamValue(sp, v));
+        setHoverReadout("[PEEK] " + juce::String(sp.editCode) + " " + sp.fullName + ": " + fmt);
     };
 }
 
-void Pg800Panel::wireLevel2Control(JX8PControl* ctrl) {
+juce::String Pg800Panel::formatAuxReadout(const juce::String& id) const {
+    if (id == "bend_lfo_depth")
+        return "74 Bend LFO Depth: " + juce::String((int(lastSnap_.bendLfoDepth) * 100) >> 7);
+    if (id == "key_assign_mode") {
+        const int idx = jx8p::keyAssignHwCodeToIndex(lastSnap_.keyAssignMode);
+        return "Key Assign: " + juce::String(jx8p::keyAssignModeLabel(idx));
+    }
+    if (id == "aftertouch_mode") {
+        int atIdx = 0;
+        if ((lastSnap_.aftertouchMask & 0x01u) != 0) atIdx = 1;
+        if ((lastSnap_.aftertouchMask & 0x02u) != 0) atIdx = 2;
+        if ((lastSnap_.aftertouchMask & 0x04u) != 0) atIdx = 3;
+        return "Aftertouch: " + juce::String(jx8p::aftertouchModeLabel(atIdx));
+    }
+    if (id == "unison_detune")
+        return "Unison Detune: " + juce::String(int(lastSnap_.unisonDetune));
+    if (id == "master_tune") {
+        if (auto* p = proc_.apvts.getParameter("master_tune"))
+            return "Master Tune: " + p->getCurrentValueAsText();
+    }
+    if (id == "turbo_midi")
+        return juce::String("Serial Speed: ") + (lastSnap_.turboMidi ? "FAST" : "STANDARD");
+    if (auto* p = proc_.apvts.getParameter(id))
+        return p->getName(48) + ": " + p->getCurrentValueAsText();
+    return id;
+}
+
+void Pg800Panel::wireAuxControl(JX8PControl* ctrl) {
     ctrl->onBeginGesture = [this](const juce::String& id) { proc_.uiBeginParamGesture(id); };
     ctrl->onEndGesture = [this](const juce::String& id) { proc_.uiEndParamGesture(id); };
     ctrl->onValueChanged = [this](const juce::String& id, float norm01) {
@@ -131,6 +213,18 @@ void Pg800Panel::wireLevel2Control(JX8PControl* ctrl) {
             const uint8_t v = uint8_t(std::clamp(int(std::lround(norm01 * 127.0f)), 0, 127));
             proc_.setBendLfoDepth(v);
             setHoverReadout("74 Bend LFO Depth: " + juce::String((int(v) * 100) >> 7));
+            return;
+        }
+        if (id == "key_assign_mode") {
+            const int idx = std::clamp(int(std::lround(norm01 * 5.0f)), 0, 5);
+            proc_.setKeyAssignMode(idx);
+            setHoverReadout("Key Assign: " + juce::String(jx8p::keyAssignModeLabel(idx)));
+            return;
+        }
+        if (id == "aftertouch_mode") {
+            const int idx = std::clamp(int(std::lround(norm01 * 3.0f)), 0, 3);
+            proc_.setAftertouchMode(idx);
+            setHoverReadout("Aftertouch: " + juce::String(jx8p::aftertouchModeLabel(idx)));
             return;
         }
         if (id == "unison_detune") {
@@ -142,23 +236,46 @@ void Pg800Panel::wireLevel2Control(JX8PControl* ctrl) {
         if (id == "master_tune") {
             if (auto* p = proc_.apvts.getParameter("master_tune")) {
                 p->setValueNotifyingHost(std::clamp(norm01, 0.0f, 1.0f));
-                setHoverReadout("Master Tune: A4 = " + p->getCurrentValueAsText());
+                setHoverReadout("Master Tune: " + p->getCurrentValueAsText());
             }
+            return;
+        }
+        if (id == "turbo_midi") {
+            const bool fast = norm01 >= 0.5f;
+            proc_.setTurboMidi(fast);
+            setHoverReadout(juce::String("Serial Speed: ") + (fast ? "FAST" : "STANDARD"));
         }
     };
     ctrl->onContextMenu = [this](const juce::String& id, juce::Component& anchor, const juce::MouseEvent& e) {
         if (onParamContextMenu) onParamContextMenu(id, anchor, e);
     };
     ctrl->onHoverChanged = [this](const juce::String& id, const juce::String& lbl, bool entered) {
-        juce::String valTxt;
-        if (auto* p = proc_.apvts.getParameter(id)) valTxt = p->getCurrentValueAsText();
-        if (entered) setHoverReadout(lbl + ": " + valTxt);
-        if (onParamHover) onParamHover(id, lbl, valTxt, entered);
+        const juce::String txt = formatAuxReadout(id);
+        const juce::String prefix = peekMode_ ? "[PEEK] " : "";
+        if (entered) setHoverReadout(prefix + txt);
+        if (onParamHover) onParamHover(id, lbl, txt, entered);
+    };
+    ctrl->onPeekInspect = [this](const juce::String& id) {
+        setHoverReadout("[PEEK] " + formatAuxReadout(id));
     };
 }
 
 void Pg800Panel::setScrollWheelEnabled(bool enabled) {
+    scrollEnabled_ = enabled;
     for (auto* c : allControls_) c->setScrollWheelEnabled(enabled);
+}
+
+void Pg800Panel::setPeekMode(bool enabled) {
+    if (peekMode_ == enabled) return;
+    peekMode_ = enabled;
+    for (auto* c : allControls_) c->setPeekMode(peekMode_);
+    peekBtn_.setColour(juce::TextButton::buttonColourId,
+                       peekMode_ ? juce::Colour(0xff195341) : Palette::kYellowPad.darker(0.18f));
+    peekBtn_.setColour(juce::TextButton::textColourOffId,
+                       peekMode_ ? Palette::kVfdCore : Palette::kYellowInk);
+    setHoverReadout(peekMode_ ? "[PEEK] Touch any control to inspect stored value"
+                              : "PG-800 LIVE: Controls transmit directly");
+    repaint(consoleDisplayRect_.toNearestInt());
 }
 
 void Pg800Panel::cancelAllGestures() {
@@ -168,12 +285,89 @@ void Pg800Panel::cancelAllGestures() {
 void Pg800Panel::setHoverReadout(const juce::String& text) {
     if (hoverReadout_ == text) return;
     hoverReadout_ = text;
-    repaint(telemetryRect_.toNearestInt());
+    repaint(consoleDisplayRect_.toNearestInt());
+}
+
+juce::Rectangle<float> Pg800Panel::toneNameCellBounds(int idx0to9) const noexcept {
+    if (idx0to9 < 0 || idx0to9 >= kToneNameLen) return {};
+    return toneNameCells_[size_t(idx0to9)];
+}
+
+void Pg800Panel::stepToneNameCell(int idx0to9, int delta) {
+    if (idx0to9 < 0 || idx0to9 >= kToneNameLen || delta == 0) return;
+    if (peekMode_) {
+        setHoverReadout("[PEEK] Tone Name [" + juce::String(idx0to9 + 1) + "]: '"
+                        + juce::String::charToString(lastSnap_.toneNameChars[size_t(idx0to9)]) + "'");
+        return;
+    }
+    const int cur = findAlphabetIndex(lastSnap_.toneNameChars[size_t(idx0to9)]);
+    const int next = (cur + (delta % kToneAlphabetLen) + kToneAlphabetLen) % kToneAlphabetLen;
+    const char nextCh = kToneAlphabet[next];
+    lastSnap_.toneNameChars[size_t(idx0to9)] = nextCh;
+    proc_.setToneNameChar(idx0to9, nextCh);
+    setHoverReadout("Tone Name [" + juce::String(idx0to9 + 1) + "/10]: '"
+                    + juce::String::charToString(nextCh) + "'");
+    repaint(consoleDisplayRect_.toNearestInt());
+    if (onPatchMutated) onPatchMutated();
+}
+
+int Pg800Panel::hitTestToneNameCell(juce::Point<float> pt) const noexcept {
+    int idx = 0;
+    while (idx < kToneNameLen) {
+        if (toneNameCells_[size_t(idx)].contains(pt)) return idx;
+        ++idx;
+    }
+    return -1;
+}
+
+void Pg800Panel::mouseDown(const juce::MouseEvent& e) {
+    if (isMenuTrigger(e) || !e.mods.isLeftButtonDown()) return;
+    const int cell = hitTestToneNameCell(e.position);
+    if (cell < 0) return;
+    stepToneNameCell(cell, e.mods.isShiftDown() ? -1 : 1);
+}
+
+void Pg800Panel::mouseDoubleClick(const juce::MouseEvent& e) {
+    if (isMenuTrigger(e)) return;
+    const int cell = hitTestToneNameCell(e.position);
+    if (cell < 0 || peekMode_) return;
+    lastSnap_.toneNameChars[size_t(cell)] = ' ';
+    proc_.setToneNameChar(cell, ' ');
+    setHoverReadout("Tone Name [" + juce::String(cell + 1) + "/10]: cleared");
+    repaint(consoleDisplayRect_.toNearestInt());
+    if (onPatchMutated) onPatchMutated();
+}
+
+void Pg800Panel::mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) {
+    if (!scrollEnabled_ || wheel.deltaY == 0.0f) return;
+    const int cell = hitTestToneNameCell(e.position);
+    if (cell < 0) return;
+    stepToneNameCell(cell, wheel.deltaY > 0.0f ? 1 : -1);
+}
+
+void Pg800Panel::mouseMove(const juce::MouseEvent& e) {
+    const int cell = hitTestToneNameCell(e.position);
+    if (cell >= 0) {
+        setTooltip("Tone Name Character " + juce::String(cell + 1)
+                   + " — Click or scroll to step A-Z / 0-9; Shift-click steps back; double-click clears to space");
+    }
+    if (cell < 0 && getTooltip().isNotEmpty()) setTooltip({});
+    if (cell == hoveredNameCell_) return;
+    hoveredNameCell_ = cell;
+    repaint(consoleDisplayRect_.toNearestInt());
+}
+
+void Pg800Panel::mouseExit(const juce::MouseEvent&) {
+    setTooltip({});
+    if (hoveredNameCell_ < 0) return;
+    hoveredNameCell_ = -1;
+    repaint(consoleDisplayRect_.toNearestInt());
 }
 
 void Pg800Panel::syncFromSnapshot(const JX8PUiSnapshot& snap) {
     const auto& specs = jx8p::toneParamSpecs();
-    for (size_t i = 0; i < specs.size(); ++i) {
+    size_t i = 0;
+    while (i < specs.size()) {
         const auto& sp = specs[i];
         const int val7 = int(snap.params[sp.paramIndex]);
         float norm = float(val7) / 127.0f;
@@ -187,171 +381,181 @@ void Pg800Panel::syncFromSnapshot(const JX8PUiSnapshot& snap) {
         toneControls_[i]->setTooltip(
             juce::String(sp.editCode) + " " + sp.fullName + ": " + juce::String(jx8p::formatToneParamValue(sp, val7))
             + ccTag + " — Double-click to reset; right-click or Alt-click for Lock / CC / Value");
+        ++i;
     }
+
+    auto syncAuxTooltip = [this](JX8PControl* ctrl, const juce::String& summary) {
+        if (ctrl == nullptr) return;
+        const int cc = proc_.midiCc().assignment(ctrl->paramId());
+        const juce::String ccTag = (cc >= 0) ? (" [CC " + juce::String(cc) + "]") : juce::String{};
+        ctrl->setTooltip(summary + ccTag + " — Double-click to reset; right-click or Alt-click for Lock / CC / Value");
+    };
+
     if (bendLfoCtrl_ != nullptr) {
         bendLfoCtrl_->setNormValueFromHost(float(snap.bendLfoDepth) / 127.0f);
-        const int cc = proc_.midiCc().assignment("bend_lfo_depth");
-        const juce::String ccTag = (cc >= 0) ? (" [CC " + juce::String(cc) + "]") : juce::String{};
-        bendLfoCtrl_->setTooltip("74 Bend LFO Depth: " + juce::String((int(snap.bendLfoDepth) * 100) >> 7) + ccTag
-                                 + " — Double-click to reset; right-click or Alt-click for Lock / CC / Value");
+        syncAuxTooltip(bendLfoCtrl_, "74 Bend LFO Depth: " + juce::String((int(snap.bendLfoDepth) * 100) >> 7));
+    }
+    if (keyAssignCtrl_ != nullptr) {
+        const int kaIdx = jx8p::keyAssignHwCodeToIndex(snap.keyAssignMode);
+        keyAssignCtrl_->setNormValueFromHost(float(kaIdx) / 5.0f);
+        syncAuxTooltip(keyAssignCtrl_, "Key Assign Mode: " + juce::String(jx8p::keyAssignModeLabel(kaIdx)));
+    }
+    if (atModeCtrl_ != nullptr) {
+        int atIdx = 0;
+        if ((snap.aftertouchMask & 0x01u) != 0) atIdx = 1;
+        if ((snap.aftertouchMask & 0x02u) != 0) atIdx = 2;
+        if ((snap.aftertouchMask & 0x04u) != 0) atIdx = 3;
+        atModeCtrl_->setNormValueFromHost(float(atIdx) / 3.0f);
+        syncAuxTooltip(atModeCtrl_, "Aftertouch Mode: " + juce::String(jx8p::aftertouchModeLabel(atIdx)));
     }
     if (uniDetuneCtrl_ != nullptr) {
         uniDetuneCtrl_->setNormValueFromHost(float(snap.unisonDetune) / 127.0f);
-        const int cc = proc_.midiCc().assignment("unison_detune");
-        const juce::String ccTag = (cc >= 0) ? (" [CC " + juce::String(cc) + "]") : juce::String{};
-        uniDetuneCtrl_->setTooltip("Unison Detune: " + juce::String(int(snap.unisonDetune)) + ccTag
-                                  + " — Double-click to reset; right-click or Alt-click for Lock / CC / Value");
+        syncAuxTooltip(uniDetuneCtrl_, "Unison Detune: " + juce::String(int(snap.unisonDetune)));
     }
     if (masterTuneCtrl_ != nullptr) {
         if (auto* p = proc_.apvts.getParameter("master_tune")) {
             masterTuneCtrl_->setNormValueFromHost(p->convertTo0to1(float(snap.masterTuneHz)));
-            const int cc = proc_.midiCc().assignment("master_tune");
-            const juce::String ccTag = (cc >= 0) ? (" [CC " + juce::String(cc) + "]") : juce::String{};
-            masterTuneCtrl_->setTooltip("Master Tune: " + p->getCurrentValueAsText() + ccTag
-                                        + " — Double-click to reset to 440.0 Hz; right-click or Alt-click for Lock / CC / Value");
+            syncAuxTooltip(masterTuneCtrl_, "Master Tune: " + p->getCurrentValueAsText());
         }
     }
-
-    cartToggleBtn_.setToggleState(snap.cartridgeInserted, juce::dontSendNotification);
-    cartToggleBtn_.setButtonText(snap.cartridgeInserted ? "M-16C IN" : "M-16C OUT");
-    protectBtn_.setToggleState(snap.internalProtect, juce::dontSendNotification);
-    protectBtn_.setButtonText(snap.internalProtect ? "PROT ON" : "PROTECT");
-
-    bool telemDirty = (snap.cartridgeInserted != lastSnap_.cartridgeInserted)
-                   || (snap.internalProtect != lastSnap_.internalProtect)
-                   || (snap.chorusMode != lastSnap_.chorusMode)
-                   || (snap.hpfStep != lastSnap_.hpfStep)
-                   || (snap.dco1Wave != lastSnap_.dco1Wave)
-                   || (snap.dco2Wave != lastSnap_.dco2Wave)
-                   || (snap.xmodMode != lastSnap_.xmodMode)
-                   || (std::abs(snap.peakL - lastSnap_.peakL) > 0.002f)
-                   || (std::abs(snap.peakR - lastSnap_.peakR) > 0.002f)
-                   || (snap.params != lastSnap_.params);
-    if (!telemDirty) {
-        for (size_t v = 0; v < snap.voices.size(); ++v) {
-            if (snap.voices[v].active != lastSnap_.voices[v].active
-                || std::abs(snap.voices[v].vcaCv - lastSnap_.voices[v].vcaCv) > 0.01f
-                || snap.voices[v].active) {
-                telemDirty = true;
-                break;
-            }
-        }
+    if (turboMidiCtrl_ != nullptr) {
+        turboMidiCtrl_->setNormValueFromHost(snap.turboMidi ? 1.0f : 0.0f);
+        syncAuxTooltip(turboMidiCtrl_, juce::String("Low-Latency Serial: ") + (snap.turboMidi ? "FAST" : "STANDARD"));
     }
+
+    const bool nameDirty = (snap.toneNameChars != lastSnap_.toneNameChars)
+                        || (snap.activeBank != lastSnap_.activeBank)
+                        || (snap.activeToneNum != lastSnap_.activeToneNum)
+                        || (snap.patchDirty != lastSnap_.patchDirty);
     lastSnap_ = snap;
-    if (telemDirty)
-        repaint(telemetryRect_.toNearestInt());
+    if (nameDirty) repaint(consoleDisplayRect_.toNearestInt());
 }
 
 void Pg800Panel::resized() {
-    // Authentic May 1985 PG-800 9-module layout aligned cleanly across 1440 x 540.
-    // Row 1: y = 14..304 (h = 290); Row 2: y = 314..524 (h = 210); Right Bay: x = 1144..1424.
-    moduleBoxes_[0] = { "DCO-1 / DCO-2", { 16.0f,  14.0f, 436.0f, 290.0f } };
-    moduleBoxes_[1] = { "MIXER",         { 460.0f, 14.0f, 190.0f, 290.0f } };
-    moduleBoxes_[2] = { "VCF",           { 658.0f, 14.0f, 312.0f, 290.0f } };
-    moduleBoxes_[3] = { "VCA",           { 978.0f, 14.0f, 156.0f, 290.0f } };
-    moduleBoxes_[4] = { "LFO",           { 16.0f,  314.0f, 164.0f, 210.0f } };
-    moduleBoxes_[5] = { "ENVELOPE-1",    { 188.0f, 314.0f, 228.0f, 210.0f } };
-    moduleBoxes_[6] = { "ENVELOPE-2",    { 424.0f, 314.0f, 228.0f, 210.0f } };
-    moduleBoxes_[7] = { "CHORUS",        { 660.0f, 314.0f, 76.0f,  210.0f } };
-    moduleBoxes_[8] = { "FUNCTION",      { 744.0f, 314.0f, 138.0f, 210.0f } };
-    pgBrandRect_    = { 890.0f, 314.0f, 244.0f, 210.0f };
-    telemetryRect_  = { 1144.0f, 14.0f, 280.0f, 510.0f };
+    // Full-width 1440 x 452 PG-800 Hardware Programmer layout mounted directly above the 61-key keybed.
+    // Row 1 (y = 14..226, h = 212): DCO-1, DCO-2, DCO MOD, MIXER, VCF (uniform y = 36..216 baseline).
+    // Row 2 (y = 238..440, h = 202): VCA, CHORUS, LFO, ENVELOPE-1, ENVELOPE-2, ASSIGN / TUNE, PG-800 CONSOLE.
+    moduleBoxes_[0]  = { "DCO-1",         { 16.0f,   14.0f, 256.0f, 212.0f } };
+    moduleBoxes_[1]  = { "DCO-2",         { 280.0f,  14.0f, 362.0f, 212.0f } };
+    moduleBoxes_[2]  = { "DCO MOD",       { 650.0f,  14.0f, 110.0f, 212.0f } };
+    moduleBoxes_[3]  = { "MIXER",         { 768.0f,  14.0f, 232.0f, 212.0f } };
+    moduleBoxes_[4]  = { "VCF",           { 1008.0f, 14.0f, 416.0f, 212.0f } };
+
+    moduleBoxes_[5]  = { "VCA",           { 16.0f,  238.0f, 154.0f, 202.0f } };
+    moduleBoxes_[6]  = { "CHORUS",        { 178.0f, 238.0f,  70.0f, 202.0f } };
+    moduleBoxes_[7]  = { "LFO",           { 256.0f, 238.0f, 184.0f, 202.0f } };
+    moduleBoxes_[8]  = { "ENVELOPE-1",    { 448.0f, 238.0f, 224.0f, 202.0f } };
+    moduleBoxes_[9]  = { "ENVELOPE-2",    { 680.0f, 238.0f, 224.0f, 202.0f } };
+    moduleBoxes_[10] = { "ASSIGN / TUNE", { 912.0f, 238.0f, 252.0f, 202.0f } };
+    moduleBoxes_[11] = { "PROGRAMMER",    { 1172.0f, 238.0f, 252.0f, 202.0f } };
+
+    dcoLinkBracket_ = { 642.0f, 92.0f, 8.0f, 56.0f };
 
     auto byParam = [&](uint8_t pid) -> JX8PControl* {
         const int idx = jx8p::findToneSpecIndexByParam(pid);
-        return (idx >= 0) ? toneControls_[size_t(idx)] : nullptr;
+        if (idx < 0) return nullptr;
+        return toneControls_[size_t(idx)];
     };
 
-    // ---- 1) Shared DCO-1 / DCO-2 Box (with white bracket to shared DYNA & MODE) ----
-    const auto dco = moduleBoxes_[0].rect;
-    dcoSubDivider_ = { dco.getX() + 10.0f, dco.getY() + 148.0f, 322.0f, 1.0f };
-    dcoSharedBracket_ = { dco.getX() + 346.0f, dco.getY() + 80.0f, 8.0f, 136.0f };
+    // Row 1: DCO-1
+    byParam(0)->setBounds(22,  36, 48, 180);  // 11 RANGE (4P)
+    byParam(1)->setBounds(72,  36, 52, 180);  // 12 WAVE (4P)
+    byParam(2)->setBounds(126, 36, 58, 180);  // 13 TUNE (Rotary)
+    byParam(3)->setBounds(186, 36, 38, 180);  // 14 LFO (Slider)
+    byParam(4)->setBounds(226, 36, 38, 180);  // 15 ENV (Slider)
 
-    // DCO-1 top sub-row (y = 34..144)
-    byParam(0)->setBounds(24,  44, 48, 96);  // RANGE (4P)
-    byParam(1)->setBounds(76,  44, 52, 96);  // WAVE (4P)
-    byParam(2)->setBounds(140, 56, 62, 78);  // TUNE (Rotary Knob)
-    byParam(3)->setBounds(224, 34, 46, 108); // LFO (Slider)
-    byParam(4)->setBounds(282, 34, 46, 108); // ENV (Slider)
+    // Row 1: DCO-2
+    byParam(5)->setBounds(286, 36, 48, 180);  // 21 RANGE (4P)
+    byParam(6)->setBounds(336, 36, 50, 180);  // 22 WAVE (4P)
+    byParam(7)->setBounds(388, 36, 52, 180);  // 23 CROSS (4P)
+    byParam(8)->setBounds(442, 36, 56, 180);  // 24 TUNE (Rotary)
+    byParam(9)->setBounds(500, 36, 56, 180);  // 25 FINE (Rotary)
+    byParam(10)->setBounds(558, 36, 38, 180); // 26 LFO (Slider)
+    byParam(11)->setBounds(598, 36, 38, 180); // 27 ENV (Slider)
 
-    // DCO-2 bottom sub-row (y = 158..296)
-    byParam(5)->setBounds(22,  176, 42, 104); // RANGE (4P)
-    byParam(6)->setBounds(66,  176, 46, 104); // WAVE (4P)
-    byParam(7)->setBounds(114, 176, 46, 104); // CROSS (4P)
-    byParam(8)->setBounds(162, 194, 52, 76);  // TUNE (Rotary Knob)
-    byParam(9)->setBounds(220, 194, 52, 76);  // FINE (Rotary Knob)
-    byParam(10)->setBounds(276, 166, 34, 124); // LFO (Slider)
-    byParam(11)->setBounds(312, 166, 34, 124); // ENV (Slider)
+    // Row 1: Shared DCO MOD
+    byParam(15)->setBounds(656, 36, 46, 180); // 31 DYNA (4P)
+    byParam(16)->setBounds(704, 36, 48, 180); // 32 MODE (4P)
 
-    // Shared DCO-MOD switches on right flank inside DCO-1/2 box
-    byParam(15)->setBounds(362, 100, 42, 114); // DCO DYNA (4P)
-    byParam(16)->setBounds(406, 100, 42, 114); // DCO MODE (4P)
+    // Row 1: MIXER
+    byParam(17)->setBounds(774, 36, 40, 180); // 41 DCO-1
+    byParam(18)->setBounds(816, 36, 40, 180); // 42 DCO-2
+    byParam(19)->setBounds(858, 36, 40, 180); // 43 ENV
+    byParam(20)->setBounds(900, 36, 46, 180); // 44 DYNA (4P)
+    byParam(21)->setBounds(948, 36, 46, 180); // 45 MODE (4P)
 
-    // ---- 2) MIXER ----
-    byParam(17)->setBounds(468, 42, 34, 246); // DCO-1
-    byParam(18)->setBounds(504, 42, 34, 246); // DCO-2
-    byParam(19)->setBounds(540, 42, 34, 246); // ENV
-    byParam(20)->setBounds(576, 98, 36, 124); // DYNA (4P)
-    byParam(21)->setBounds(612, 98, 36, 124); // MODE (4P)
+    // Row 1: VCF
+    byParam(22)->setBounds(1014, 36, 46, 180); // 51 HPF (4P)
+    byParam(23)->setBounds(1062, 36, 46, 180); // 52 FREQ
+    byParam(24)->setBounds(1110, 36, 46, 180); // 53 RES
+    byParam(25)->setBounds(1158, 36, 46, 180); // 54 LFO
+    byParam(26)->setBounds(1206, 36, 46, 180); // 55 ENV
+    byParam(27)->setBounds(1254, 36, 46, 180); // 56 KEYF
+    byParam(28)->setBounds(1304, 36, 54, 180); // 57 DYNA (4P)
+    byParam(29)->setBounds(1360, 36, 56, 180); // 58 MODE (4P)
 
-    // ---- 3) VCF ----
-    byParam(22)->setBounds(664, 98, 36, 124); // HPF (4P)
-    byParam(23)->setBounds(702, 42, 34, 246); // FREQ
-    byParam(24)->setBounds(738, 42, 34, 246); // RES
-    byParam(25)->setBounds(774, 42, 34, 246); // LFO
-    byParam(26)->setBounds(810, 42, 34, 246); // ENV
-    byParam(27)->setBounds(846, 42, 34, 246); // KEYF
-    byParam(28)->setBounds(884, 98, 40, 124); // DYNA (4P)
-    byParam(29)->setBounds(926, 98, 40, 124); // MODE (4P)
+    // Row 2: VCA
+    byParam(30)->setBounds(22,  258, 40, 174); // 61 LEVEL
+    byParam(47)->setBounds(64,  258, 50, 174); // 62 MODE (2P GATE/ENV2)
+    byParam(31)->setBounds(116, 258, 48, 174); // 63 DYNA (4P)
 
-    // ---- 4) VCA ----
-    byParam(30)->setBounds(986,  42, 38, 246); // LEVEL
-    byParam(47)->setBounds(1030, 116, 48, 92); // MODE (genuine 2-pos GATE / ENV2!)
-    byParam(31)->setBounds(1082, 98, 46, 124); // DYNA (4P)
+    // Row 2: CHORUS
+    byParam(32)->setBounds(186, 258, 54, 174); // 64 MODE (3P OFF/I/II)
 
-    // ---- 5) LFO ----
-    byParam(33)->setBounds(24,  372, 48, 108); // WAVE (genuine 3-pos RND / SQR / SIN!)
-    byParam(34)->setBounds(80,  338, 42, 174); // DELAY
-    byParam(35)->setBounds(128, 338, 42, 174); // RATE
+    // Row 2: LFO (including 74 BEND LFO DEPTH)
+    byParam(33)->setBounds(262, 258, 48, 174); // 71 WAVE (3P RND/SQR/SIN)
+    byParam(34)->setBounds(312, 258, 38, 174); // 72 DELAY
+    byParam(35)->setBounds(352, 258, 38, 174); // 73 RATE
+    bendLfoCtrl_->setBounds(392, 258, 42, 174); // 74 BEND
 
-    // ---- 6) ENVELOPE-1 ----
-    byParam(36)->setBounds(196, 338, 40, 174); // ATTACK
-    byParam(37)->setBounds(238, 338, 40, 174); // DECAY
-    byParam(38)->setBounds(280, 338, 40, 174); // SUSTAIN
-    byParam(39)->setBounds(322, 338, 40, 174); // RELEASE
-    byParam(40)->setBounds(366, 372, 46, 114); // KEYF (4P)
+    // Row 2: ENVELOPE-1
+    byParam(36)->setBounds(454, 258, 38, 174); // 81 ATTACK
+    byParam(37)->setBounds(494, 258, 38, 174); // 82 DECAY
+    byParam(38)->setBounds(534, 258, 38, 174); // 83 SUSTAIN
+    byParam(39)->setBounds(574, 258, 38, 174); // 84 RELEASE
+    byParam(40)->setBounds(616, 258, 50, 174); // 85 KEYF (4P)
 
-    // ---- 7) ENVELOPE-2 ----
-    byParam(41)->setBounds(432, 338, 40, 174); // ATTACK
-    byParam(42)->setBounds(474, 338, 40, 174); // DECAY
-    byParam(43)->setBounds(516, 338, 40, 174); // SUSTAIN
-    byParam(44)->setBounds(558, 338, 40, 174); // RELEASE
-    byParam(45)->setBounds(602, 372, 46, 114); // KEYF (4P)
+    // Row 2: ENVELOPE-2
+    byParam(41)->setBounds(686, 258, 38, 174); // 91 ATTACK
+    byParam(42)->setBounds(726, 258, 38, 174); // 92 DECAY
+    byParam(43)->setBounds(766, 258, 38, 174); // 93 SUSTAIN
+    byParam(44)->setBounds(806, 258, 38, 174); // 94 RELEASE
+    byParam(45)->setBounds(848, 258, 50, 174); // 95 KEYF (4P)
 
-    // ---- 8) CHORUS ----
-    byParam(32)->setBounds(670, 376, 56, 104); // CHORUS (genuine 3-pos OFF / I / II!)
+    // Row 2: ASSIGN / TUNE (Level-2 & System controls)
+    keyAssignCtrl_->setBounds(918,  258, 46, 174); // Key Assign (6P)
+    atModeCtrl_->setBounds(966,     258, 48, 174); // Aftertouch Mode (4P)
+    uniDetuneCtrl_->setBounds(1016, 258, 40, 174); // Unison Detune
+    masterTuneCtrl_->setBounds(1058, 258, 52, 174); // Master A4 Tune (Rotary)
+    turboMidiCtrl_->setBounds(1112, 258, 46, 174); // Serial Speed (2P)
 
-    // ---- 9) FUNCTION (MANUAL + WRITE pushbuttons + Level-2 Bend LFO / Unison Detune) ----
-    manualBtn_.setBounds(754, 344, 56, 32);
-    writeBtn_.setBounds(816,  344, 56, 32);
-    bendLfoCtrl_->setBounds(758, 390, 50, 122);
-    uniDetuneCtrl_->setBounds(818, 390, 50, 122);
+    // Row 2: PG-800 Console, 10-Char Tone Name Display & Hardware Function Pushbuttons
+    consoleBrandRect_   = { 1180.0f, 246.0f, 236.0f, 54.0f };
+    consoleDisplayRect_ = { 1180.0f, 304.0f, 236.0f, 78.0f };
+    const float cellX0 = consoleDisplayRect_.getX() + 28.0f;
+    const float cellW = 20.0f;
+    int c = 0;
+    while (c < kToneNameLen) {
+        toneNameCells_[size_t(c)] = { cellX0 + float(c) * cellW, consoleDisplayRect_.getY() + 7.0f, cellW - 1.5f, 23.0f };
+        ++c;
+    }
+    readoutTextRect_ = { consoleDisplayRect_.getX() + 7.0f, consoleDisplayRect_.getY() + 34.0f,
+                         consoleDisplayRect_.getWidth() - 14.0f, 39.0f };
 
-    // ---- PG-800 Brand Bay + Master A4 Tune + Hardware Utility Toggles ----
-    masterTuneCtrl_->setBounds(904, 412, 68, 86);
-    auditionBtn_.setBounds(986, 412, 136, 26);
-    cartToggleBtn_.setBounds(986, 444, 136, 26);
-    protectBtn_.setBounds(986, 476, 136, 26);
+    manualBtn_.setBounds(1180, 398, 52, 30);
+    writeBtn_.setBounds(1235,  398, 46, 30);
+    peekBtn_.setBounds(1284,   398, 44, 30);
+    initBtn_.setBounds(1331,   398, 41, 30);
+    randBtn_.setBounds(1375,   398, 41, 30);
 }
 
 void Pg800Panel::paintModuleBox(juce::Graphics& g, const ModuleBox& box) const {
     const auto r = box.rect;
-    // Crisp 1.2 px PG-800 white silkscreen border with header gap.
-    const auto font = look_.condensedBold(11.5f).withExtraKerningFactor(0.08f);
+    const auto font = look_.condensedBold(11.2f).withExtraKerningFactor(0.08f);
     juce::GlyphArrangement ga;
     ga.addLineOfText(font, box.title, 0.0f, 0.0f);
-    const float titleW = ga.getBoundingBox(0, -1, true).getWidth() + 14.0f;
-    const float titleX = r.getX() + 12.0f;
+    const float titleW = ga.getBoundingBox(0, -1, true).getWidth() + 12.0f;
+    const float titleX = r.getX() + 10.0f;
 
     juce::Path frame;
     frame.startNewSubPath(titleX + titleW, r.getY());
@@ -369,176 +573,107 @@ void Pg800Panel::paintModuleBox(juce::Graphics& g, const ModuleBox& box) const {
     g.drawText(box.title, titleX, r.getY() - 7.5f, titleW, 15.0f, juce::Justification::centred, false);
 }
 
-void Pg800Panel::paintTelemetryBay(juce::Graphics& g, juce::Rectangle<float> area) const {
-    // Dark smoked-glass studio telemetry bay cleanly separated from the JX-8P VFD.
-    g.setColour(Palette::kSeamDark);
-    g.fillRoundedRectangle(area, 4.0f);
-    g.setColour(juce::Colour(0xff101413));
-    g.fillRoundedRectangle(area.reduced(1.5f), 3.0f);
-    g.setColour(Palette::kPewterHi.withAlpha(0.55f));
-    g.drawRoundedRectangle(area.reduced(0.5f), 4.0f, 1.0f);
-
-    auto inner = area.reduced(12.0f, 10.0f);
+void Pg800Panel::paintConsoleBay(juce::Graphics& g) const {
+    // Compact authentic PG-800 emblem with green SYNTH communication LED.
+    const auto br = consoleBrandRect_;
+    const juce::Rectangle<float> ledRect(br.getX() + 4.0f, br.getY() + 5.0f, 7.0f, 7.0f);
+    g.setColour(juce::Colour(0xff101815));
+    g.fillEllipse(ledRect.expanded(1.4f));
+    g.setColour(Palette::kVfdSpill.withAlpha(0.38f));
+    g.fillEllipse(ledRect.expanded(4.2f));
     g.setColour(Palette::kVfdEmerald);
-    g.setFont(look_.condensedBold(11.5f).withExtraKerningFactor(0.10f));
-    g.drawText("LIVE SILICON TELEMETRY", inner.removeFromTop(16.0f), juce::Justification::centredLeft, false);
-
-    g.setColour(Palette::kTopBarMuted);
-    g.setFont(look_.monoMedium(9.2f));
-    const juce::String engTxt = lastSnap_.romLoaded
-        ? "DUAL-CPU v2.1 (4x6 = 24 VOICES)"
-        : "STANDALONE SILICON (24x IR3R05)";
-    g.drawText(engTxt, inner.removeFromTop(14.0f), juce::Justification::centredLeft, false);
-    inner.removeFromTop(6.0f);
-
-    // 1) Stereo Phosphor Emerald Oscilloscope
-    const auto scopeRect = inner.removeFromTop(112.0f);
-    g.setColour(Palette::kVfdCavity);
-    g.fillRoundedRectangle(scopeRect, 3.0f);
-    g.setColour(Palette::kVfdUnlit);
-    g.drawLine(scopeRect.getX() + 4.0f, scopeRect.getCentreY(), scopeRect.getRight() - 4.0f, scopeRect.getCentreY(), 0.8f);
-    for (int i = 1; i < 4; ++i) {
-        const float gx = scopeRect.getX() + scopeRect.getWidth() * (float(i) / 4.0f);
-        g.drawLine(gx, scopeRect.getY() + 4.0f, gx, scopeRect.getBottom() - 4.0f, 0.7f);
-    }
-
-    juce::Path wave;
-    const int pts = 160;
-    for (int i = 0; i < pts; ++i) {
-        const size_t idx = (size_t(i) * lastSnap_.scope.size()) / size_t(pts);
-        const float s = std::clamp(lastSnap_.scope[idx], -1.0f, 1.0f);
-        const float px = scopeRect.getX() + 4.0f + (float(i) / float(pts - 1)) * (scopeRect.getWidth() - 8.0f);
-        const float py = scopeRect.getCentreY() - s * (scopeRect.getHeight() * 0.42f);
-        if (i == 0) wave.startNewSubPath(px, py);
-        if (i > 0) wave.lineTo(px, py);
-    }
-    g.setColour(Palette::kVfdEmerald.withAlpha(0.26f));
-    g.strokePath(wave, juce::PathStrokeType(4.0f));
-    g.setColour(Palette::kVfdEmerald);
-    g.strokePath(wave, juce::PathStrokeType(1.6f));
-    g.setColour(Palette::kVfdCore.withAlpha(0.72f));
-    g.strokePath(wave, juce::PathStrokeType(0.8f));
-    g.setColour(juce::Colour(0xff233630));
-    g.drawRoundedRectangle(scopeRect, 3.0f, 1.0f);
-
-    inner.removeFromTop(12.0f);
-
-    // 2) 24-Voice IR3R05 VCF / VCA Activity Matrix (2 columns x 12 voices)
-    int activeVoices = 0;
-    for (const auto& vt : lastSnap_.voices) {
-        if (vt.active) ++activeVoices;
-    }
-    const auto hdrRow = inner.removeFromTop(14.0f);
-    g.setColour(Palette::kSilverInk.withAlpha(0.85f));
-    g.setFont(look_.condensedBold(10.5f).withExtraKerningFactor(0.08f));
-    g.drawText("24-VOICE IR3R05 VCF / VCA", hdrRow, juce::Justification::centredLeft, false);
-    g.setColour(activeVoices > 0 ? Palette::kVfdEmerald : Palette::kTopBarMuted);
-    g.setFont(look_.monoMedium(9.2f));
-    g.drawText(juce::String(activeVoices) + "/24", hdrRow, juce::Justification::centredRight, false);
-    inner.removeFromTop(4.0f);
-
-    const auto voiceBox = inner.removeFromTop(136.0f);
-    constexpr float kColGap = 8.0f;
-    const float colW = (voiceBox.getWidth() - kColGap) * 0.5f;
-    const float rowH = voiceBox.getHeight() / 12.0f;
-    for (int v = 0; v < 24; ++v) {
-        const int col = v / 12;
-        const int r = v % 12;
-        const auto cell = juce::Rectangle<float>(
-            voiceBox.getX() + float(col) * (colW + kColGap),
-            voiceBox.getY() + float(r) * rowH,
-            colW, rowH - 1.5f);
-        const auto& vt = lastSnap_.voices[size_t(v)];
-        g.setColour(vt.active ? Palette::kVfdEmerald : Palette::kTopBarMuted);
-        g.setFont(look_.monoMedium(8.0f));
-        g.drawText(juce::String::formatted("V%02d", v + 1), cell.getX(), cell.getY(), 22.0f, cell.getHeight(),
-                   juce::Justification::centredLeft, false);
-
-        const float barX = cell.getX() + 23.0f;
-        const float barW = cell.getWidth() - 24.0f;
-        const float subH = (cell.getHeight() - 2.0f) * 0.5f;
-
-        // VCF cutoff bar (cerulean)
-        g.setColour(juce::Colour(0xff141c1a));
-        g.fillRoundedRectangle(barX, cell.getY() + 0.5f, barW, subH, 1.0f);
-        g.setColour(Palette::kCeruleanInk);
-        g.fillRoundedRectangle(barX, cell.getY() + 0.5f, barW * std::clamp(vt.vcfCv, 0.0f, 1.0f), subH, 1.0f);
-
-        // VCA level bar (emerald phosphor)
-        g.setColour(juce::Colour(0xff141c1a));
-        g.fillRoundedRectangle(barX, cell.getY() + subH + 1.5f, barW, subH, 1.0f);
-        g.setColour(Palette::kVfdEmerald);
-        g.fillRoundedRectangle(barX, cell.getY() + subH + 1.5f, barW * std::clamp(vt.vcaCv, 0.0f, 1.0f), subH, 1.0f);
-    }
-
-    inner.removeFromTop(10.0f);
-
-    // 3) uPD8155H Analog Routing Badges (DCO-1, DCO-2, XMOD, HPF, MN3009 Chorus)
-    static constexpr const char* kWaveNames[4] = { "NOISE", "SQR", "PULSE", "SAW" };
-    static constexpr const char* kXModNames[4] = { "OFF", "SYNC1", "SYNC2", "XMOD" };
-    static constexpr const char* kChNames[3]   = { "OFF", "CH I", "CH II" };
-    const juce::String badges[5] = {
-        "DCO1: " + juce::String(kWaveNames[std::clamp(int(lastSnap_.dco1Wave), 0, 3)]),
-        "DCO2: " + juce::String(kWaveNames[std::clamp(int(lastSnap_.dco2Wave), 0, 3)]),
-        "XMOD: " + juce::String(kXModNames[std::clamp(int(lastSnap_.xmodMode), 0, 3)]),
-        "HPF: STEP " + juce::String(std::clamp(lastSnap_.hpfStep, 0, 3)),
-        "MN3009: " + juce::String(kChNames[std::clamp(int(lastSnap_.chorusMode), 0, 2)])
-    };
-    g.setFont(look_.monoMedium(9.5f));
-    for (int i = 0; i < 5; ++i) {
-        const auto row = inner.removeFromTop(20.0f);
-        g.setColour(juce::Colour(0xff19211e));
-        g.fillRoundedRectangle(row.reduced(0.0f, 1.5f), 2.5f);
-        g.setColour(Palette::kSilverInk.withAlpha(0.88f));
-        g.drawText(badges[i], row.reduced(7.0f, 0.0f), juce::Justification::centredLeft, false);
-    }
-
-    inner.removeFromTop(8.0f);
-
-    // 4) Live Parameter / Hover Readout Footer
-    const auto foot = inner.removeFromTop(std::max(38.0f, inner.getHeight()));
-    g.setColour(juce::Colour(0xff141917));
-    g.fillRoundedRectangle(foot, 3.0f);
-    g.setColour(Palette::kVfdEmerald.withAlpha(0.35f));
-    g.drawRoundedRectangle(foot, 3.0f, 0.8f);
+    g.fillEllipse(ledRect);
     g.setColour(Palette::kVfdCore);
-    g.setFont(look_.monoMedium(9.5f));
-    g.drawFittedText(hoverReadout_, foot.reduced(7.0f, 4.0f).toNearestInt(),
-                     juce::Justification::centredLeft, 3);
+    g.fillEllipse(ledRect.reduced(1.8f));
+
+    g.setColour(Palette::kSilverInk.withAlpha(0.92f));
+    g.setFont(look_.condensedBold(9.5f).withExtraKerningFactor(0.10f));
+    g.drawText("SYNTH LINK", br.getX() + 16.0f, br.getY() + 2.5f, 84.0f, 12.0f,
+               juce::Justification::centredLeft, false);
+
+    g.setFont(look_.displayBold(14.0f).withExtraKerningFactor(0.04f));
+    g.drawText("OPENAM", br.getX() + 4.0f, br.getY() + 17.0f, 82.0f, 18.0f,
+               juce::Justification::centredLeft, false);
+    g.setFont(look_.displayBold(26.0f).withHorizontalScale(1.14f));
+    g.drawText("PG-800", br.getX() + 76.0f, br.getY() + 11.0f, 156.0f, 28.0f,
+               juce::Justification::centredLeft, false);
+
+    g.setColour(Palette::kVermilion);
+    g.fillRect(br.getX() + 4.0f, br.getY() + 40.0f, br.getWidth() - 8.0f, 2.2f);
+    g.setColour(Palette::kSilverInk.withAlpha(0.86f));
+    g.setFont(look_.semiCondensedBold(9.6f).withExtraKerningFactor(0.10f));
+    g.drawText("SYNTHESIZER PROGRAMMER", br.getX() + 4.0f, br.getY() + 43.0f, br.getWidth() - 8.0f, 12.0f,
+               juce::Justification::centredLeft, false);
+
+    // Smoked-black emerald readout + 10-character interactive Tone Name strip.
+    const auto dr = consoleDisplayRect_;
+    g.setColour(Palette::kVfdGlass);
+    g.fillRoundedRectangle(dr, 3.5f);
+    g.setColour(Palette::kVfdCavity);
+    g.fillRoundedRectangle(dr.reduced(1.5f), 2.5f);
+    g.setColour(peekMode_ ? Palette::kYellowPad.withAlpha(0.75f) : Palette::kVfdEmerald.withAlpha(0.45f));
+    g.drawRoundedRectangle(dr.reduced(0.5f), 3.5f, 1.0f);
+
+    char bankCh = 'P';
+    if (lastSnap_.activeBank == 0) bankCh = 'C';
+    if (lastSnap_.activeBank == 1) bankCh = 'I';
+    const juce::String slotTag = juce::String::charToString(bankCh)
+                               + juce::String::formatted("%02d", int(lastSnap_.activeToneNum) + 1);
+    g.setColour(Palette::kVfdEmerald.withAlpha(0.85f));
+    g.setFont(look_.monoMedium(8.2f));
+    g.drawText(slotTag, dr.getX() + 4.0f, dr.getY() + 13.0f, 23.0f, 14.0f, juce::Justification::centred, false);
+
+    g.setFont(look_.monoMedium(12.4f));
+    int c = 0;
+    while (c < kToneNameLen) {
+        const auto cr = toneNameCells_[size_t(c)];
+        const bool isHov = (c == hoveredNameCell_);
+        g.setColour(isHov ? juce::Colour(0xff193c30) : juce::Colour(0xff0d1c17));
+        g.fillRoundedRectangle(cr, 2.0f);
+        g.setColour(isHov ? Palette::kVfdEmerald.withAlpha(0.90f) : juce::Colour(0xff1e3b31));
+        g.drawRoundedRectangle(cr, 2.0f, 0.8f);
+        const char ch = lastSnap_.toneNameChars[size_t(c)];
+        if (ch != ' ') {
+            g.setColour(Palette::kVfdEmerald.withAlpha(0.22f));
+            g.drawText(juce::String::charToString(ch), cr.expanded(0.6f), juce::Justification::centred, false);
+        }
+        g.setColour(Palette::kVfdCore);
+        g.drawText(juce::String::charToString(ch), cr, juce::Justification::centred, false);
+        ++c;
+    }
+
+    // PEEK status slit LED centered cleanly between display bezel and PEEK button
+    const auto pb = peekBtn_.getBounds().toFloat();
+    const juce::Rectangle<float> peekSlit(pb.getCentreX() - 5.5f, pb.getY() - 8.5f, 11.0f, 3.0f);
+    JX8PLook::drawRedSlitLed(g, peekSlit, peekMode_);
+
+    g.setColour(juce::Colour(0xff1a3028));
+    g.fillRect(dr.getX() + 6.0f, dr.getY() + 34.5f, dr.getWidth() - 12.0f, 0.8f);
+
+    g.setColour(peekMode_ ? Palette::kYellowPad : Palette::kVfdCore);
+    g.setFont(look_.monoMedium(9.4f));
+    g.drawFittedText(hoverReadout_, readoutTextRect_.toNearestInt(), juce::Justification::centredLeft, 2);
 }
 
 void Pg800Panel::paint(juce::Graphics& g) {
     const auto b = getLocalBounds().toFloat();
-    JX8PLook::drawPewterPanel(g, b, look_.pewterGrainTile(), 0.0f, false);
+    // Machined recessed side rails grounding the PG-800 chassis inside the JX-8P frame.
+    JX8PLook::drawPewterPanel(g, { 0.0f, 0.0f, 8.0f, b.getHeight() }, look_.pewterGrainTile(), 0.0f, true);
+    JX8PLook::drawPewterPanel(g, { b.getWidth() - 8.0f, 0.0f, 8.0f, b.getHeight() }, look_.pewterGrainTile(), 0.0f, true);
+    JX8PLook::drawPewterPanel(g, { 8.0f, 0.0f, b.getWidth() - 16.0f, b.getHeight() }, look_.pewterGrainTile(), 0.0f, false);
+    JX8PLook::drawVerticalSeam(g, 8.0f, 0.0f, b.getHeight());
+    JX8PLook::drawVerticalSeam(g, b.getWidth() - 8.0f, 0.0f, b.getHeight());
     JX8PLook::drawHorizontalSeam(g, 0.0f, b.getWidth(), 0.0f, true);
+    JX8PLook::drawHorizontalSeam(g, 0.0f, b.getWidth(), b.getBottom() - 2.5f, false);
 
     for (const auto& box : moduleBoxes_) paintModuleBox(g, box);
 
-    // Internal DCO-1 / DCO-2 sub-row rule + authentic white bracket linking both rows to shared DYNA & MODE.
-    g.setColour(Palette::kSilverInk.withAlpha(0.45f));
-    g.fillRect(dcoSubDivider_);
-    g.setFont(look_.condensedBold(10.0f));
-    g.setColour(Palette::kSilverInk.withAlpha(0.92f));
-    g.drawText("DCO-1", 26.0f, 24.0f, 48.0f, 12.0f, juce::Justification::centredLeft, false);
-    g.drawText("DCO-2", 26.0f, 152.0f, 48.0f, 12.0f, juce::Justification::centredLeft, false);
+    // Authentic white silkscreen bridge joining DCO-1 and DCO-2 into shared DCO MOD.
+    g.setColour(Palette::kSilverInk.withAlpha(0.76f));
+    g.fillRect(272.0f, 120.0f, 8.0f, 1.3f);
+    g.fillRect(dcoLinkBracket_.getX(), 120.0f, dcoLinkBracket_.getWidth(), 1.3f);
 
-    // White bracket joining DCO-1 and DCO-2 rows to shared DCO DYNAMICS / MODE switches
-    juce::Path br;
-    const float bx = dcoSharedBracket_.getX();
-    br.startNewSubPath(bx - 5.0f, dcoSharedBracket_.getY());
-    br.lineTo(bx, dcoSharedBracket_.getY());
-    br.lineTo(bx, dcoSharedBracket_.getBottom());
-    br.lineTo(bx - 5.0f, dcoSharedBracket_.getBottom());
-    br.startNewSubPath(bx, dcoSharedBracket_.getCentreY());
-    br.lineTo(bx + 8.0f, dcoSharedBracket_.getCentreY());
-    g.setColour(Palette::kSilverInk.withAlpha(0.80f));
-    g.strokePath(br, juce::PathStrokeType(1.2f));
-
-    // Upper-right PG-800 emblem inside Row 2 right panel
-    JX8PLook::drawPg800Emblem(g, pgBrandRect_.withHeight(86.0f).translated(0.0f, 8.0f), look_);
-
-    // Live Silicon Telemetry Bay (moved cleanly out from under the JX-8P VFD!)
-    paintTelemetryBay(g, telemetryRect_);
+    paintConsoleBay(g);
 }
 
 } // namespace jx8p_ui

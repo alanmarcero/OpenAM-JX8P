@@ -123,6 +123,12 @@ uint8_t JX8PStandaloneEngine::getToneParam(uint8_t paramIndex) const noexcept {
     return tone_[11u + size_t(paramIndex)] & 0x7Fu;
 }
 
+void JX8PStandaloneEngine::setToneNameChar(int idx0to9, char asciiChar) noexcept {
+    if (idx0to9 < 0 || idx0to9 >= 10) return;
+    const uint8_t raw = static_cast<uint8_t>(asciiChar) & 0x7Fu;
+    tone_[size_t(idx0to9)] = (raw >= 0x20u && raw <= 0x7Eu) ? raw : uint8_t(' ');
+}
+
 std::string JX8PStandaloneEngine::getCurrentToneName() const {
     return JX8PSysex::toneNameString(tone_);
 }

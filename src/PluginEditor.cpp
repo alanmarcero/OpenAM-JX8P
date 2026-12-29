@@ -164,7 +164,7 @@ OpenJX8PEditor::OpenJX8PEditor(OpenJX8PProcessor& processor)
     redoBtn_.onClick = [this]() { proc_.performRedo(); refreshFromProcessorNow(); };
 
     wireTopBtn(pg800ToggleBtn_, jx8p_ui::Palette::kTopBarSurface, jx8p_ui::Palette::kTopBarInk,
-               "Expand / Collapse Authentic May 1985 PG-800 Programmer Deck");
+               "Expand / Collapse Live Silicon Telemetry & Analog Monitor Deck");
     pg800ToggleBtn_.setClickingTogglesState(false);
     pg800ToggleBtn_.onClick = [this]() { setPg800Expanded(!pg800Expanded_); };
 
@@ -247,12 +247,14 @@ OpenJX8PEditor::OpenJX8PEditor(OpenJX8PProcessor& processor)
     keyboard_.onAftertouchDrag = [this](float norm) { proc_.setKeyPressure(norm); };
     stage_.addAndMakeVisible(keyboard_);
 
-    // ---- 6) Collapsible Authentic May 1985 PG-800 Deck ----
+    // ---- 6) Permanently Mounted May 1985 PG-800 Programmer Above Keybed + Collapsible Telemetry Deck ----
     pg800_.onParamContextMenu = [this](const juce::String& id, juce::Component& anchor, const juce::MouseEvent&) {
         showParamMenu({ id }, anchor);
     };
+    pg800_.onPatchMutated = [this]() { refreshFromProcessorNow(); };
     pg800_.setScrollWheelEnabled(proc_.getExtendedSettings().scrollWheelEnabled);
-    stage_.addChildComponent(pg800_);
+    stage_.addAndMakeVisible(pg800_);
+    stage_.addChildComponent(telemetry_);
 
     // ---- 6b) Front-Panel Analog Unison Module on the Upper Pewter Deck ----
     {
@@ -301,8 +303,8 @@ OpenJX8PEditor::OpenJX8PEditor(OpenJX8PProcessor& processor)
     populateBankSelector();
 
     pg800Expanded_ = proc_.isPg800Expanded();
-    pg800_.setVisible(pg800Expanded_);
-    pg800ToggleBtn_.setButtonText("PG-800  ");
+    telemetry_.setVisible(pg800Expanded_);
+    pg800ToggleBtn_.setButtonText("MONITOR  ");
     pg800ToggleBtn_.chevron = pg800Expanded_ ? SafeTopButton::Chevron::Up : SafeTopButton::Chevron::Down;
 
     // Configure aspect-ratio-locked resizable window (never storing expanded height as savedEditorH_).
@@ -352,20 +354,20 @@ int OpenJX8PEditor::computeFittedWidth(int targetLogicalH) const {
     }
     const double scaleW = double(maxW) / double(kLogicalW);
     const double scaleH = double(maxH) / double(targetLogicalH);
-    const double scale = std::clamp(std::min({ 1.0, scaleW, scaleH }), 0.55, 1.0);
+    const double scale = std::clamp(std::min({ 1.0, scaleW, scaleH }), 0.50, 1.0);
     return std::max(720, int(std::floor(double(kLogicalW) * scale)));
 }
 
 void OpenJX8PEditor::setPg800Expanded(bool expanded) {
     if (pg800Expanded_ == expanded) return;
-    if (!expanded) pg800_.cancelAllGestures();
+    pg800_.cancelAllGestures();
 
     // Preserve collapsed width cleanly; never let expanded height pollute savedEditorH_.
     const int curW = std::max(720, getWidth());
     pg800Expanded_ = expanded;
     proc_.setPg800Expanded(pg800Expanded_);
-    pg800_.setVisible(pg800Expanded_);
-    pg800ToggleBtn_.setButtonText("PG-800  ");
+    telemetry_.setVisible(pg800Expanded_);
+    pg800ToggleBtn_.setButtonText("MONITOR  ");
     pg800ToggleBtn_.chevron = pg800Expanded_ ? SafeTopButton::Chevron::Up : SafeTopButton::Chevron::Down;
     pg800ToggleBtn_.setColour(juce::TextButton::buttonColourId,
                               pg800Expanded_ ? juce::Colour(0xff195341) : jx8p_ui::Palette::kTopBarSurface);
@@ -647,22 +649,23 @@ void OpenJX8PEditor::layoutStageChildren() {
     unisonStrip_.setBounds(1004, 108, 368, 76);
 
     // ---- 3) Left-Cheek Hardware Sliders & Switches ----
-    volSlider_->setBounds(20, 178, 44, 130);
-    atSlider_->setBounds(66, 178, 44, 130);
-    editSlider_->setBounds(112, 178, 44, 130);
+    volSlider_->setBounds(20, 168, 44, 130);
+    atSlider_->setBounds(66, 168, 44, 130);
+    editSlider_->setBounds(112, 168, 44, 130);
 
-    bendRangeSw_->setBounds(20, 352, 46, 94);
-    portaSlider_->setBounds(70, 352, 40, 94);
-    portaOnSw_->setBounds(114, 378, 46, 62);
+    bendRangeSw_->setBounds(20, 340, 46, 94);
+    portaSlider_->setBounds(70, 340, 40, 94);
+    portaOnSw_->setBounds(114, 366, 46, 62);
 
-    // ---- 4) Lower-Left JX-8P Performance Wheel Bay ----
-    wheelBay_.setBounds(14, 474, 148, 208);
+    // ---- 4) Permanently Mounted May 1985 PG-800 Hardware Programmer Directly Above Keybed ----
+    pg800_.setBounds(0, kProgrammerY, kLogicalW, jx8p_ui::Pg800Panel::kDeckHeight);
 
-    // ---- 5) 61-Key Keybed over Dark Black Dust Felt ----
-    keyboard_.setBounds(178, 460, 1212, 228);
+    // ---- 5) Lower-Left JX-8P Performance Wheel Bay + 61-Key Keybed over Dark Black Dust Felt ----
+    wheelBay_.setBounds(14, kKeybedY + 14, 148, 212);
+    keyboard_.setBounds(178, kKeybedY, 1212, 228);
 
-    // ---- 6) Collapsible Authentic May 1985 PG-800 Deck ----
-    pg800_.setBounds(0, kCollapsedH, kLogicalW, kExpandedH - kCollapsedH);
+    // ---- 6) Collapsible Live Silicon Telemetry & Analog Monitor Deck Below Keybed ----
+    telemetry_.setBounds(0, kCollapsedH, kLogicalW, jx8p_ui::TelemetryPanel::kDeckHeight);
 
     // Keep the scaled hardware stage strictly above the 20 px bottom version footer.
     const auto content = getLocalBounds().withTrimmedBottom(kFooterH);
@@ -708,29 +711,34 @@ void OpenJX8PEditor::rebuildStaticBgIfNeeded(double scaleFactor) {
     const auto& grain = look_.pewterGrainTile();
 
     // ---- 1) Folded Satin Metallic Warm Taupe-Bronze / Gunmetal-Pewter Steel Chassis ----
-    // Left sloped pewter cheek (x = 0..176)
-    JX8PLook::drawPewterPanel(g, { 0.0f, float(kTopBarH), 176.0f, float(kCollapsedH - kTopBarH) }, grain, 0.0f, true);
-    // Right sloped pewter cheek (x = 1392..1440)
-    JX8PLook::drawPewterPanel(g, { 1392.0f, float(kTopBarH), 48.0f, float(kCollapsedH - kTopBarH) }, grain, 0.0f, true);
-    // Center upper deck (x = 176..1392, y = 34..212): clean satin pewter expanse and PG-800 magnetic bay.
+    // Upper front-panel left & right sloped pewter cheeks (y = 34..kProgrammerY)
+    JX8PLook::drawPewterPanel(g, { 0.0f, float(kTopBarH), 176.0f, float(kProgrammerY - kTopBarH) }, grain, 0.0f, true);
+    JX8PLook::drawPewterPanel(g, { 1392.0f, float(kTopBarH), 48.0f, float(kProgrammerY - kTopBarH) }, grain, 0.0f, true);
+    // Center upper deck (x = 176..1392, y = 34..212)
     JX8PLook::drawPewterPanel(g, { 176.0f, float(kTopBarH), 1216.0f, 178.0f }, grain, 0.0f, false);
-    // Lower pewter overhang lip above the 61-key keybed (y = 392..460)
-    JX8PLook::drawPewterPanel(g, { 176.0f, 392.0f, 1216.0f, 68.0f }, grain, 0.0f, false);
-    // Bottom steel keybed front rail (y = 688..700)
-    JX8PLook::drawPewterPanel(g, { 176.0f, 688.0f, 1216.0f, 12.0f }, grain, 0.0f, true);
+    // Lower pewter transition rail into the docked PG-800 Programmer (y = 392..kProgrammerY)
+    JX8PLook::drawPewterPanel(g, { 176.0f, 392.0f, 1216.0f, float(kProgrammerY - 392) }, grain, 0.0f, false);
 
-    // Shadowed bevel underneath the pewter overhang lip directly above the black dust felt
+    // Lower performance wheel cheek, right cheek, black dust-felt cavity, and bottom front steel rail (y = kKeybedY..kCollapsedH)
+    JX8PLook::drawPewterPanel(g, { 0.0f, float(kKeybedY), 176.0f, float(kCollapsedH - kKeybedY) }, grain, 0.0f, true);
+    JX8PLook::drawPewterPanel(g, { 1392.0f, float(kKeybedY), 48.0f, float(kCollapsedH - kKeybedY) }, grain, 0.0f, true);
+    g.setColour(Palette::kBlackFelt);
+    g.fillRect(176.0f, float(kKeybedY), 1216.0f, float(kCollapsedH - kKeybedY - 12));
+    JX8PLook::drawPewterPanel(g, { 176.0f, float(kCollapsedH - 12), 1216.0f, 12.0f }, grain, 0.0f, true);
+
+    // Shadowed bevel underneath the pewter rail into the PG-800 deck
     g.setColour(juce::Colour(0x28fff8f0));
     g.fillRect(176.0f, 393.0f, 1216.0f, 1.5f);
-    juce::ColourGradient lipGrad(juce::Colour(0x00000000), 176.0f, 434.0f,
-                                 juce::Colour(0x88000000), 176.0f, 460.0f, false);
+    juce::ColourGradient lipGrad(juce::Colour(0x00000000), 176.0f, float(kProgrammerY - 22),
+                                 juce::Colour(0x70000000), 176.0f, float(kProgrammerY), false);
     g.setGradientFill(lipGrad);
-    g.fillRect(176.0f, 434.0f, 1216.0f, 26.0f);
+    g.fillRect(176.0f, float(kProgrammerY - 22), 1216.0f, 22.0f);
 
-    // Authentic vertical panel seam grooves separating sloped pewter cheeks from center body (NO hex screws!)
-    JX8PLook::drawVerticalSeam(g, 176.0f, float(kTopBarH), float(kCollapsedH));
-    JX8PLook::drawVerticalSeam(g, 1392.0f, float(kTopBarH), float(kCollapsedH));
-    JX8PLook::drawHorizontalSeam(g, 0.0f, 176.0f, 466.0f, true);
+    // Authentic vertical panel seam grooves separating sloped pewter cheeks from center body
+    JX8PLook::drawVerticalSeam(g, 176.0f, float(kTopBarH), float(kProgrammerY));
+    JX8PLook::drawVerticalSeam(g, 1392.0f, float(kTopBarH), float(kProgrammerY));
+    JX8PLook::drawVerticalSeam(g, 176.0f, float(kKeybedY), float(kCollapsedH));
+    JX8PLook::drawVerticalSeam(g, 1392.0f, float(kKeybedY), float(kCollapsedH));
 
     // ---- 2) Top-Left OpenAM JX-8P Branding ----
     JX8PLook::drawJx8pEmblem(g, { 200.0f, 64.0f, 286.0f, 120.0f }, look_);
@@ -780,26 +788,26 @@ void OpenJX8PEditor::paintFaceplateSilkscreen(juce::Graphics& g) const {
     // ---- 2) Left-Cheek Silkscreen Labels (MEMORY CARTRIDGE, VOLUME, AFTER TOUCH, EDIT, BEND RANGE, PORTAMENTO) ----
     g.setColour(Palette::kSilverInk.withAlpha(0.95f));
     g.setFont(look_.condensedBold(10.0f).withExtraKerningFactor(0.08f));
-    g.drawText("MEMORY CARTRIDGE", juce::Rectangle<float>(14.0f, 64.0f, 148.0f, 14.0f), juce::Justification::centred, false);
+    g.drawText("MEMORY CARTRIDGE", juce::Rectangle<float>(14.0f, 56.0f, 148.0f, 14.0f), juce::Justification::centred, false);
 
     g.setFont(look_.condensedBold(9.6f).withExtraKerningFactor(0.06f));
-    g.drawText("VOLUME", juce::Rectangle<float>(18.0f, 160.0f, 48.0f, 13.0f), juce::Justification::centred, false);
-    g.drawText("AFTER", juce::Rectangle<float>(64.0f, 150.0f, 48.0f, 12.0f), juce::Justification::centred, false);
-    g.drawText("TOUCH", juce::Rectangle<float>(64.0f, 161.0f, 48.0f, 12.0f), juce::Justification::centred, false);
-    g.drawText("EDIT", juce::Rectangle<float>(110.0f, 160.0f, 48.0f, 13.0f), juce::Justification::centred, false);
+    g.drawText("VOLUME", juce::Rectangle<float>(18.0f, 150.0f, 48.0f, 13.0f), juce::Justification::centred, false);
+    g.drawText("AFTER", juce::Rectangle<float>(64.0f, 140.0f, 48.0f, 12.0f), juce::Justification::centred, false);
+    g.drawText("TOUCH", juce::Rectangle<float>(64.0f, 151.0f, 48.0f, 12.0f), juce::Justification::centred, false);
+    g.drawText("EDIT", juce::Rectangle<float>(110.0f, 150.0f, 48.0f, 13.0f), juce::Justification::centred, false);
 
     // "10 .. 5 .. 0" shared calibration numerals beside the 3 left-cheek sliders
     g.setFont(look_.monoMedium(8.8f));
     g.setColour(Palette::kSilverInk.withAlpha(0.84f));
-    g.drawText("10", juce::Rectangle<float>(2.0f, 182.0f, 17.0f, 10.5f), juce::Justification::centredRight, false);
-    g.drawText("5",  juce::Rectangle<float>(2.0f, 238.0f, 17.0f, 10.5f), juce::Justification::centredRight, false);
-    g.drawText("0",  juce::Rectangle<float>(2.0f, 294.0f, 17.0f, 10.5f), juce::Justification::centredRight, false);
+    g.drawText("10", juce::Rectangle<float>(2.0f, 172.0f, 17.0f, 10.5f), juce::Justification::centredRight, false);
+    g.drawText("5",  juce::Rectangle<float>(2.0f, 228.0f, 17.0f, 10.5f), juce::Justification::centredRight, false);
+    g.drawText("0",  juce::Rectangle<float>(2.0f, 284.0f, 17.0f, 10.5f), juce::Justification::centredRight, false);
 
     g.setColour(Palette::kSilverInk.withAlpha(0.95f));
     g.setFont(look_.condensedBold(9.4f).withExtraKerningFactor(0.05f));
-    g.drawText("BEND", juce::Rectangle<float>(14.0f, 326.0f, 48.0f, 11.5f), juce::Justification::centred, false);
-    g.drawText("RANGE", juce::Rectangle<float>(14.0f, 336.0f, 48.0f, 11.5f), juce::Justification::centred, false);
-    g.drawText("PORTAMENTO", juce::Rectangle<float>(64.0f, 336.0f, 92.0f, 11.5f), juce::Justification::centred, false);
+    g.drawText("BEND", juce::Rectangle<float>(14.0f, 314.0f, 48.0f, 11.5f), juce::Justification::centred, false);
+    g.drawText("RANGE", juce::Rectangle<float>(14.0f, 324.0f, 48.0f, 11.5f), juce::Justification::centred, false);
+    g.drawText("PORTAMENTO", juce::Rectangle<float>(64.0f, 324.0f, 92.0f, 11.5f), juce::Justification::centred, false);
 
     // ---- 3) Membrane Section Headers & Rules ----
     g.setColour(Palette::kSilverInk.withAlpha(0.94f));
@@ -1066,7 +1074,7 @@ void OpenJX8PEditor::stageMouseDown(const juce::MouseEvent& e) {
             return;
         }
         if (editCells_[i].paramIndex == 250) {
-            setPg800Expanded(true);
+            pg800_.setHoverReadout("74 Bend LFO Depth: " + juce::String((int(lastSnap_.bendLfoDepth) * 100) >> 7));
             return;
         }
         if (editCells_[i].paramIndex == 255) {
@@ -1174,7 +1182,8 @@ void OpenJX8PEditor::syncUiFromSnapshot(const JX8PUiSnapshot& snap) {
     wheelBay_.setFromHost(snap.pitchBend, snap.modWheel, snap.modPush);
     keyboard_.setActiveNotes(snap.activeNotes);
     unisonStrip_.syncFromProcessor();
-    if (pg800Expanded_) pg800_.syncFromSnapshot(snap);
+    pg800_.syncFromSnapshot(snap);
+    if (pg800Expanded_) telemetry_.syncFromSnapshot(snap);
 
     const char bankPrefix = (snap.activeBank == 0) ? 'C' : (snap.activeBank == 1 ? 'I' : 'P');
     const juce::String banner = juce::String(snap.patchDirty ? "* " : "")

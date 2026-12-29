@@ -46,6 +46,7 @@ struct JX8PUiSnapshot {
     juce::String activeBankId = "alan_m_bank_a";
     juce::String activeBankName = "Alan M Bank A";
     juce::String activeProgramName = "BA JP08 02";
+    std::array<char, 10> toneNameChars{ 'B', 'A', ' ', 'J', 'P', '0', '8', ' ', '0', '2' };
     juce::String activePatchUri = "alan_m_bank_a::01";
     bool patchDirty = false;
 
@@ -65,6 +66,7 @@ struct JX8PUiSnapshot {
     uint8_t bendLfoDepth = 40;
     uint8_t unisonDetune = 12;
     double masterTuneHz = 440.0;
+    bool turboMidi = true;
 
     bool internalProtect = false;
     bool cartridgeInserted = true;
@@ -107,6 +109,7 @@ struct JX8PUiSnapshotPod {
     char activeBankId[48] = "alan_m_bank_a";
     char activeBankName[48] = "Alan M Bank A";
     char activeProgramName[32] = "BA JP08 02";
+    std::array<char, 10> toneNameChars{ 'B', 'A', ' ', 'J', 'P', '0', '8', ' ', '0', '2' };
     char activePatchUri[96] = "alan_m_bank_a::01";
     bool patchDirty = false;
     std::array<uint8_t, 48> params{};
@@ -124,6 +127,7 @@ struct JX8PUiSnapshotPod {
     uint8_t bendLfoDepth = 40;
     uint8_t unisonDetune = 12;
     double masterTuneHz = 440.0;
+    bool turboMidi = true;
     bool internalProtect = false;
     bool cartridgeInserted = true;
     bool cartridgeProtect = false;
@@ -214,6 +218,8 @@ public:
     void setAftertouchMode(int mode0to3);
     void setBendLfoDepth(uint8_t val7);
     void setUnisonDetune(uint8_t val7);
+    void setTurboMidi(bool enabled);
+    void setToneNameChar(int idx0to9, char asciiChar);
     void setInternalProtect(bool protect);
     void setCartridgeInserted(bool inserted);
     void setCartridgeProtect(bool protect);
@@ -284,8 +290,8 @@ private:
     struct UiCmd {
         enum class Type : uint8_t {
             PressBtn, BendRange, PortaOn, HoldPedal, ModTrig, ModWheel, PortaTime, EditSlider,
-            PitchBend, Aftertouch, KeyPressure, KeyAssign, AtMode, BendLfo, UniDetune, IntProtect, CartIns,
-            CartProt, Pg800, PgManual, SelectEditParam, LocalKey, Audition, Panic
+            PitchBend, Aftertouch, KeyPressure, KeyAssign, AtMode, BendLfo, UniDetune, ToneNameChar,
+            IntProtect, CartIns, CartProt, Pg800, PgManual, SelectEditParam, LocalKey, Audition, Panic
         } type = Type::Panic;
         int i1 = 0;
         int i2 = 0;

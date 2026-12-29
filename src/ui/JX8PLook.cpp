@@ -336,13 +336,28 @@ void JX8PLook::drawDetentedSlideSwitch(juce::Graphics& g, juce::Rectangle<float>
                                        int numSteps, int currentStep,
                                        const char* const* stepLabels, const JX8PLook& look,
                                        bool highlighted) {
-    const int steps = std::clamp(numSteps, 2, 4);
+    const int steps = std::clamp(numSteps, 2, 6);
     const int active = std::clamp(currentStep, 0, steps - 1);
-    const float slotX = area.getX() + 8.0f;
+    const auto stepFont = look.condensedBold(steps >= 5 ? 8.6f : 9.2f);
+    float maxLblW = 14.0f;
+    if (stepLabels != nullptr) {
+        int s = 0;
+        while (s < steps) {
+            if (stepLabels[s] != nullptr && stepLabels[s][0] != '\0') {
+                juce::GlyphArrangement ga;
+                ga.addLineOfText(stepFont, stepLabels[s], 0.0f, 0.0f);
+                maxLblW = std::max(maxLblW, ga.getBoundingBox(0, -1, true).getWidth());
+            }
+            ++s;
+        }
+    }
+    const float unitW = 7.0f + 11.0f + maxLblW;
+    const float slotX = std::max(area.getX() + 9.0f, area.getCentreX() - unitW * 0.5f + 4.5f);
     const float slotW = 7.0f;
-    const float trackTop = area.getY() + 6.0f;
-    const float trackBot = area.getBottom() - 6.0f;
-    const float trackH = std::max(16.0f, trackBot - trackTop);
+    const float maxTrack = (steps >= 5) ? 124.0f : ((steps == 2) ? 68.0f : ((steps == 3) ? 84.0f : 102.0f));
+    const float trackH = std::max(16.0f, std::min(maxTrack, area.getHeight() - 16.0f));
+    const float trackTop = area.getCentreY() - trackH * 0.5f;
+    const float trackBot = trackTop + trackH;
 
     // Recessed vertical 15 mm slide switch trough
     const juce::Rectangle<float> trough(slotX - slotW * 0.5f, trackTop - 2.0f, slotW, trackH + 4.0f);
@@ -352,7 +367,7 @@ void JX8PLook::drawDetentedSlideSwitch(juce::Graphics& g, juce::Rectangle<float>
     g.fillRoundedRectangle(trough, 1.4f);
 
     // Detent tick marks + crisp silkscreen step labels right of the switch (bottom=0 .. top=steps-1)
-    g.setFont(look.condensedBold(9.2f));
+    g.setFont(stepFont);
     for (int s = 0; s < steps; ++s) {
         const float norm = (steps > 1) ? float(s) / float(steps - 1) : 0.0f;
         const float y = trackBot - norm * trackH;
@@ -367,7 +382,8 @@ void JX8PLook::drawDetentedSlideSwitch(juce::Graphics& g, juce::Rectangle<float>
     // Small matte-black click switch nib with subtle top-left bevel and shadow
     const float activeNorm = (steps > 1) ? float(active) / float(steps - 1) : 0.0f;
     const float capY = trackBot - activeNorm * trackH;
-    const juce::Rectangle<float> nib(slotX - 6.0f, capY - 4.2f, 12.0f, 8.4f);
+    const float nibH = (steps >= 5) ? 7.2f : 8.4f;
+    const juce::Rectangle<float> nib(slotX - 6.0f, capY - nibH * 0.5f, 12.0f, nibH);
     g.setColour(juce::Colour(0x70000000));
     g.fillRoundedRectangle(nib.translated(1.8f, 2.4f), 1.6f);
     juce::ColourGradient nibGrad(Palette::kCapTop, nib.getX(), nib.getY(),
@@ -403,6 +419,7 @@ void JX8PLook::drawFlutedRotaryKnob(juce::Graphics& g, juce::Rectangle<float> ar
     }
     g.setColour(Palette::kSilverInk.withAlpha(0.84f));
     g.setFont(look.monoMedium(7.8f));
+    g.drawText("0", juce::Rectangle<float>(cx - 5.0f, cy - r - 15.0f, 10.0f, 8.5f), juce::Justification::centred, false);
     g.drawText("-", juce::Rectangle<float>(cx - r - 8.5f, cy + r * 0.58f, 8.5f, 8.5f), juce::Justification::centred, false);
     g.drawText("+", juce::Rectangle<float>(cx + r + 0.5f, cy + r * 0.58f, 8.5f, 8.5f), juce::Justification::centred, false);
 
@@ -626,7 +643,8 @@ void JX8PLook::drawButtonBackground(juce::Graphics& g, juce::Button& b, const ju
     if (!down && highlighted) fill = fill.brighter(0.12f);
 
     // Subtle 11 o'clock bevel gradient + shadow for physical hardware pushbuttons
-    const bool isHardwareCap = (b.getButtonText() == "MANUAL" || b.getButtonText() == "WRITE");
+    const auto txt = b.getButtonText();
+    const bool isHardwareCap = (txt == "MANUAL" || txt == "WRITE" || txt == "PEEK" || txt == "INIT" || txt == "RAND");
     if (isHardwareCap) {
         g.setColour(juce::Colour(0x66000000));
         g.fillRoundedRectangle(r.translated(1.8f, 2.4f), 3.0f);
@@ -666,7 +684,9 @@ void JX8PLook::drawCornerResizer(juce::Graphics& g, int w, int h, bool isMouseOv
     }
 }
 
-juce::Font JX8PLook::getTextButtonFont(juce::TextButton&, int buttonHeight) {
+juce::Font JX8PLook::getTextButtonFont(juce::TextButton& b, int buttonHeight) {
+    if (b.getWidth() > 0 && b.getWidth() <= 54 && buttonHeight >= 28)
+        return condensedBold(11.0f).withExtraKerningFactor(0.04f);
     return semiCondensedBold(std::clamp(float(buttonHeight) * 0.56f, 10.5f, 13.0f));
 }
 

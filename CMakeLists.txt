@@ -151,6 +151,7 @@ if(OPENJX8P_BUILD_PLUGIN)
         src/ui/JX8PLook.cpp
         src/ui/BenderPaddle.cpp
         src/ui/Pg800Panel.cpp
+        src/ui/TelemetryPanel.cpp
         src/ui/KeyboardView.cpp
     )
 
@@ -217,7 +218,7 @@ if(OPENJX8P_BUILD_PLUGIN)
             $<$<PLATFORM_ID:Linux>:atomic>
             juce::juce_recommended_config_flags)
         if(MSVC)
-            target_link_options(OpenJX8PShot PRIVATE /STACK:16777216)
+            target_link_options(OpenJX8PShot PRIVATE /STACK:33554432)
         endif()
         add_test(NAME jx8p_ui_suite_checks COMMAND OpenJX8PShot --demo --norom --test-ui)
     endif()

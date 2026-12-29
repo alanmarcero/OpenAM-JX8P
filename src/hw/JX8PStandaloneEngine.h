@@ -30,6 +30,7 @@ public:
     const Tone59& currentTone() const noexcept { return tone_; }
     void setToneParam(uint8_t paramIndex, uint8_t val7);
     uint8_t getToneParam(uint8_t paramIndex) const noexcept;
+    void setToneNameChar(int idx0to9, char asciiChar) noexcept;
     std::string getCurrentToneName() const;
 
     // Level 2 & front-panel performance state

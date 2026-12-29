@@ -878,6 +878,14 @@ void OpenJX8PProcessor::drainUiCommandsLocked() {
                     wakeExpansionBoardsLocked(60.0);
                 }
                 break;
+            case UiCmd::Type::ToneNameChar: {
+                const int idx = std::clamp(c.i1, 0, 9);
+                const uint8_t ch = static_cast<uint8_t>(std::clamp(c.i2, 0x20, 0x7E));
+                standalone_.setToneNameChar(idx, static_cast<char>(ch));
+                forEachBoardLocked([&](auto& b) { b.setToneNameChar(idx, ch); });
+                wakeExpansionBoardsLocked(40.0);
+                break;
+            }
             case UiCmd::Type::IntProtect:
                 forEachBoardLocked([&](auto& b) { b.setInternalProtect(c.i1 != 0); });
                 break;
@@ -2293,6 +2301,37 @@ void OpenJX8PProcessor::setUnisonDetune(uint8_t val7) {
     }
 }
 
+void OpenJX8PProcessor::setTurboMidi(bool enabled) {
+    setParamSynced(apvts, "turbo_midi", enabled ? 1.0f : 0.0f);
+    std::unique_lock<std::mutex> lock(boardMutex_, std::try_to_lock);
+    if (lock.owns_lock()) {
+        const bool turbo = enabled && rtSettings_.read().turboMidi;
+        forEachBoardLocked([&](auto& b) { b.setTurboSerial(turbo); });
+        refreshSnapshotLocked();
+    }
+}
+
+void OpenJX8PProcessor::setToneNameChar(int idx0to9, char asciiChar) {
+    const int idx = std::clamp(idx0to9, 0, 9);
+    const uint8_t raw = static_cast<uint8_t>(asciiChar) & 0x7Fu;
+    const int ch = (raw >= 0x20u && raw <= 0x7Eu) ? int(raw) : int(' ');
+    UiCmd c;
+    c.type = UiCmd::Type::ToneNameChar;
+    c.i1 = idx;
+    c.i2 = ch;
+    enqueueCmd(c);
+    patchDirty_.store(true, std::memory_order_relaxed);
+    lastSession_.markDirty();
+    {
+        std::unique_lock<std::mutex> lock(boardMutex_, std::try_to_lock);
+        if (lock.owns_lock()) {
+            drainUiCommandsLocked();
+            refreshSnapshotLocked();
+        }
+    }
+    pushUndoCheckpoint("name");
+}
+
 void OpenJX8PProcessor::setInternalProtect(bool protect) {
     UiCmd c;
     c.type = UiCmd::Type::IntProtect;
@@ -2488,6 +2527,11 @@ void OpenJX8PProcessor::refreshSnapshotLocked() {
         board_.analog().copyScopeSamples(s.scope.data(), 1024);
         const auto curNm = board_.getCurrentToneName();
         copyCString(s.activeProgramName, curNm.c_str());
+        const auto rawTone = board_.captureEditTone59();
+        for (size_t i = 0; i < 10; ++i) {
+            const uint8_t ch = rawTone[i] & 0x7Fu;
+            s.toneNameChars[i] = (ch >= 0x20u && ch <= 0x7Eu) ? static_cast<char>(ch) : ' ';
+        }
     }
 
     if (!useRom) {
@@ -2531,6 +2575,11 @@ void OpenJX8PProcessor::refreshSnapshotLocked() {
         standalone_.analog().copyScopeSamples(s.scope.data(), 1024);
         const auto curNm = standalone_.getCurrentToneName();
         copyCString(s.activeProgramName, curNm.c_str());
+        const auto& rawTone = standalone_.currentTone();
+        for (size_t i = 0; i < 10; ++i) {
+            const uint8_t ch = rawTone[i] & 0x7Fu;
+            s.toneNameChars[i] = (ch >= 0x20u && ch <= 0x7Eu) ? static_cast<char>(ch) : ' ';
+        }
     }
 
     if (demoFrozen_) {
@@ -2552,6 +2601,7 @@ void OpenJX8PProcessor::refreshSnapshotLocked() {
     s.bendLfoDepth = standalone_.getBendLfoDepth();
     s.unisonDetune = standalone_.getUnisonDetune();
     s.masterTuneHz = board_.hasRoms() ? board_.analog().getMasterTuneHz() : standalone_.getMasterTuneHz();
+    s.turboMidi = MidiCcMapping::valueForEntry(ccTurboMidi_) > 0.5f;
 
     int curProg = int(s.activeToneNum & 0x1F);
     if (s.activeBank == 3) curProg = 32 + int(s.activeToneNum & 0x1F);
@@ -2625,6 +2675,7 @@ JX8PUiSnapshot OpenJX8PProcessor::getUiSnapshot() const {
     s.activeBankId = juce::String(pod.activeBankId);
     s.activeBankName = juce::String(pod.activeBankName);
     s.activeProgramName = juce::String(pod.activeProgramName).trim();
+    s.toneNameChars = pod.toneNameChars;
     s.activePatchUri = juce::String(pod.activePatchUri);
     s.patchDirty = pod.patchDirty;
     s.params = pod.params;
@@ -2643,6 +2694,7 @@ JX8PUiSnapshot OpenJX8PProcessor::getUiSnapshot() const {
     s.bendLfoDepth = pod.bendLfoDepth;
     s.unisonDetune = pod.unisonDetune;
     s.masterTuneHz = pod.masterTuneHz;
+    s.turboMidi = pod.turboMidi;
     s.internalProtect = pod.internalProtect;
     s.cartridgeInserted = pod.cartridgeInserted;
     s.cartridgeProtect = pod.cartridgeProtect;

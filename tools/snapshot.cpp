@@ -120,6 +120,7 @@ float pumpBlocksPeak(OpenJX8PProcessor& proc, int blocks, juce::MidiBuffer* firs
 }
 
 int runComprehensiveTests() {
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
     std::printf("=== OpenAM-JX8P Comprehensive Hardening & UI Verification ===\n");
 
     const auto tmpRoot = juce::File::getSpecialLocation(juce::File::tempDirectory)
@@ -418,7 +419,14 @@ int runComprehensiveTests() {
             check(ed->isBrowserOverlayOpen(), "PatchBrowserComponent opens cleanly");
             ed->toggleBrowserOverlay(false);
 
-            // Geometry & pairwise non-overlap checks across collapsed faceplate + expanded PG-800
+            // Verify PG-800 Hardware Programmer is permanently visible strictly above the 61-key keybed
+            check(ed->pg800Panel().isVisible()
+                      && ed->pg800Panel().getY() >= 392
+                      && ed->pg800Panel().getBottom() <= ed->keyboardView().getY()
+                      && ed->pg800Panel().getBottom() <= ed->wheelBay().getY(),
+                  "PG-800 Hardware Programmer is permanently visible directly above the 61-key keybed and wheel bay");
+
+            // Geometry & pairwise non-overlap checks across default faceplate + expanded Telemetry deck
             const float collapsedStageBottom = ed->stageComponent().getBounds().toFloat().getBottomRight()
                 .transformedBy(ed->stageComponent().getTransform()).y;
             const bool collapsedClearsFooter =
@@ -428,6 +436,8 @@ int runComprehensiveTests() {
             const float expandedStageBottom = ed->stageComponent().getBounds().toFloat().getBottomRight()
                 .transformedBy(ed->stageComponent().getTransform()).y;
             check(collapsedClearsFooter
+                      && ed->telemetryPanel().isVisible()
+                      && ed->telemetryPanel().getY() >= ed->keyboardView().getBottom()
                       && expandedStageBottom <= float(ed->getHeight() - OpenJX8PEditor::kFooterH) + 0.5f,
                   "Scaled stage clears the 20 px bottom version footer in both collapsed and expanded views");
 
@@ -458,8 +468,13 @@ int runComprehensiveTests() {
             for (auto* c : ed->pg800Panel().allParamControls()) pgRects.push_back(c->getBounds().toFloat());
             pgRects.push_back(ed->pg800Panel().manualButtonBounds().toFloat());
             pgRects.push_back(ed->pg800Panel().writeButtonBounds().toFloat());
-            check(ed->pg800Panel().allParamControls().size() == 47 && checkNoOverlap(pgRects),
-                  "All 44 Tone + 3 Level-2 PG-800 controls + MANUAL/WRITE buttons non-overlapping");
+            pgRects.push_back(ed->pg800Panel().peekButtonBounds().toFloat());
+            pgRects.push_back(ed->pg800Panel().initButtonBounds().toFloat());
+            pgRects.push_back(ed->pg800Panel().randButtonBounds().toFloat());
+            for (int ni = 0; ni < jx8p_ui::Pg800Panel::kToneNameLen; ++ni)
+                pgRects.push_back(ed->pg800Panel().toneNameCellBounds(ni));
+            check(ed->pg800Panel().allParamControls().size() == 50 && checkNoOverlap(pgRects),
+                  "All 44 Tone + 6 Level-2/System PG-800 controls + 5 buttons + 10 Tone Name cells non-overlapping");
 
             // Front-panel Analog Unison module non-overlap + defaults + Model/Body/Vintage menu + DSP verification
             {
@@ -512,59 +527,167 @@ int runComprehensiveTests() {
             }
             check(textFits, "GlyphArrangement verifies all membrane pad legends fit their pads");
 
-            // Every-control-slot MouseEvent sweep + strict 1:1 GestureRecorder!
+            // Exhaustive 63/63 APVTS Parameter Validation + 1:1 GestureRecorder + PEEK + 10-Char Tone Name!
             {
+                proc.initPatch();
+                pumpBlocksPeak(proc, 4);
+                ed->refreshFromProcessorNow();
+
                 GestureRecorder rec(proc);
                 std::vector<jx8p_ui::JX8PControl*> sweepControls = ed->pg800Panel().allParamControls();
                 for (auto* c : ed->leftCheekControls()) sweepControls.push_back(c);
 
                 bool rightClickSafe = true;
+                bool allTipsPresent = true;
+                int mutatedControls = 0;
                 for (auto* ctrl : sweepControls) {
+                    if (ctrl->getTooltip().isEmpty()) allTipsPresent = false;
+                    auto* hostParam = proc.apvts.getParameter(ctrl->paramId());
+                    if (hostParam == nullptr) {
+                        rightClickSafe = false;
+                        continue;
+                    }
                     const float before = ctrl->normValue();
+                    const float hostBefore = hostParam->getValue();
+
                     // Alt-click must NOT change value or fire any gesture
                     const auto ctr = ctrl->getLocalBounds().toFloat().getCentre();
                     ctrl->mouseDown(makeEvent(*ctrl, ctr, juce::ModifierKeys::altModifier));
                     juce::PopupMenu::dismissAllActiveMenus();
                     if (std::abs(ctrl->normValue() - before) > 1e-4f) rightClickSafe = false;
 
-                    // Left drag produces strictly 1 beginChangeGesture and 1 endChangeGesture
+                    // Drive control toward opposite extreme so every parameter demonstrably mutates
+                    const float dragDy = (before > 0.5f) ? 72.0f : -72.0f;
+                    const float targetY = (before > 0.5f) ? float(ctrl->getHeight()) - 18.0f : 10.0f;
+                    const juce::Point<float> downPt = (ctrl->style() == jx8p_ui::JX8PControl::Style::DetentedSwitch)
+                        ? juce::Point<float>{ ctr.x, targetY }
+                        : ctr;
+                    const juce::Point<float> dragPt = (ctrl->style() == jx8p_ui::JX8PControl::Style::DetentedSwitch)
+                        ? juce::Point<float>{ ctr.x, targetY }
+                        : juce::Point<float>{ ctr.x, ctr.y + dragDy };
+
                     const int bBefore = rec.begins;
                     const int eBefore = rec.ends;
-                    ctrl->mouseDown(makeEvent(*ctrl, ctr, juce::ModifierKeys::leftButtonModifier));
-                    ctrl->mouseDrag(makeEvent(*ctrl, { ctr.x, ctr.y - 18.0f }, juce::ModifierKeys::leftButtonModifier));
-                    ctrl->mouseUp(makeEvent(*ctrl, { ctr.x, ctr.y - 18.0f }, juce::ModifierKeys::noModifiers));
+                    ctrl->mouseDown(makeEvent(*ctrl, downPt, juce::ModifierKeys::leftButtonModifier));
+                    ctrl->mouseDrag(makeEvent(*ctrl, dragPt, juce::ModifierKeys::leftButtonModifier));
+                    ctrl->mouseUp(makeEvent(*ctrl, dragPt, juce::ModifierKeys::noModifiers));
                     if ((rec.begins - bBefore) != 1 || (rec.ends - eBefore) != 1) rightClickSafe = false;
+                    if (std::abs(hostParam->getValue() - hostBefore) > 1e-4f) ++mutatedControls;
                 }
+
+                int unisonMutated = 0;
                 {
                     auto& us = ed->unisonStrip();
                     for (int idx = 0; idx < 3; ++idx) {
+                        static constexpr const char* kDialIds[3] = {
+                            suite::kParamUnisonVoices, suite::kParamUnisonDetune, suite::kParamUnisonSpread
+                        };
+                        auto* hp = proc.apvts.getParameter(kDialIds[idx]);
+                        const float hb = hp != nullptr ? hp->getValue() : 0.0f;
                         const auto ctr = us.dialBounds(idx).getCentre();
                         const int bBefore = rec.begins;
                         const int eBefore = rec.ends;
                         us.mouseDown(makeEvent(us, ctr, juce::ModifierKeys::leftButtonModifier));
-                        us.mouseDrag(makeEvent(us, { ctr.x + 14.0f, ctr.y }, juce::ModifierKeys::leftButtonModifier));
-                        us.mouseUp(makeEvent(us, { ctr.x + 14.0f, ctr.y }, juce::ModifierKeys::noModifiers));
+                        us.mouseDrag(makeEvent(us, { ctr.x + 28.0f, ctr.y }, juce::ModifierKeys::leftButtonModifier));
+                        us.mouseUp(makeEvent(us, { ctr.x + 28.0f, ctr.y }, juce::ModifierKeys::noModifiers));
                         if ((rec.begins - bBefore) != 1 || (rec.ends - eBefore) != 1) rightClickSafe = false;
+                        if (hp != nullptr && std::abs(hp->getValue() - hb) > 1e-4f) ++unisonMutated;
                         us.mouseDoubleClick(makeEvent(us, ctr, juce::ModifierKeys::leftButtonModifier, 2));
                     }
+                    const auto mCtr = us.analogButtonBounds().getCentre();
+                    const float mBefore = proc.apvts.getParameter(suite::kParamUnisonModel)->getValue();
+                    us.mouseDown(makeEvent(us, mCtr, juce::ModifierKeys::leftButtonModifier));
+                    us.mouseUp(makeEvent(us, mCtr, juce::ModifierKeys::noModifiers));
+                    if (std::abs(proc.apvts.getParameter(suite::kParamUnisonModel)->getValue() - mBefore) > 1e-4f)
+                        ++unisonMutated;
+
+                    const float bodyBefore = proc.apvts.getParameter(suite::kParamUnisonBody)->getValue();
+                    us.applyAnalogModeMenuResult(202); // 50% Body
+                    if (std::abs(proc.apvts.getParameter(suite::kParamUnisonBody)->getValue() - bodyBefore) > 1e-4f)
+                        ++unisonMutated;
+                    us.applyAnalogModeMenuResult(200); // restore 100%
+
+                    const float vintBefore = proc.apvts.getParameter(suite::kParamUnisonVintage)->getValue();
+                    us.applyAnalogModeMenuResult(302); // 50% Vintage
+                    if (std::abs(proc.apvts.getParameter(suite::kParamUnisonVintage)->getValue() - vintBefore) > 1e-4f)
+                        ++unisonMutated;
+                    us.applyAnalogModeMenuResult(300); // restore 100%
+
                     const auto uCtr = us.unisonButtonBounds().getCentre();
                     us.mouseDown(makeEvent(us, uCtr, juce::ModifierKeys::leftButtonModifier));
                     us.mouseUp(makeEvent(us, uCtr, juce::ModifierKeys::noModifiers));
+                    if (us.isUnisonEnabled()) ++unisonMutated;
                     check(us.isUnisonEnabled(), "Unison toggle button enables Analog Unison");
                     us.mouseDown(makeEvent(us, uCtr, juce::ModifierKeys::leftButtonModifier));
                     us.mouseUp(makeEvent(us, uCtr, juce::ModifierKeys::noModifiers));
                     check(!us.isUnisonEnabled(), "Unison toggle button returns Analog Unison to OFF");
                 }
+                pumpBlocksPeak(proc, 4);
+                ed->refreshFromProcessorNow();
+                std::printf("    (UI Parameter Sweep: %d/%d PG-800+Cheek + %d/7 Unison = %d/%d total APVTS params mutated)\n",
+                            mutatedControls, int(sweepControls.size()), unisonMutated,
+                            mutatedControls + unisonMutated, proc.getParameters().size());
+                check(allTipsPresent
+                          && proc.getParameters().size() == 63
+                          && mutatedControls == 56
+                          && unisonMutated == 7
+                          && (mutatedControls + unisonMutated) == proc.getParameters().size(),
+                      "All 63/63 APVTS parameters validated end-to-end via above-keybed UI controls");
                 check(rightClickSafe && rec.nestedErrors == 0 && rec.unmatchedEndErrors == 0
                           && rec.activeCount == 0 && rec.valuesOutsideGesture == 0,
                       "Every-control-slot MouseEvent sweep passes 1:1 GestureRecorder & non-mutating Alt-click");
 
+                // PEEK non-mutation invariant across all 50 PG-800 controls + 10 Tone Name cells
+                rec.reset();
+                ed->pg800Panel().setPeekMode(true);
+                std::vector<float> peekBaseline;
+                for (auto* p : proc.getParameters()) peekBaseline.push_back(p->getValue());
+                const auto nameBeforePeek = proc.getUiSnapshot().toneNameChars;
+                for (auto* ctrl : ed->pg800Panel().allParamControls()) {
+                    const auto ctr = ctrl->getLocalBounds().toFloat().getCentre();
+                    ctrl->mouseDown(makeEvent(*ctrl, ctr, juce::ModifierKeys::leftButtonModifier));
+                    ctrl->mouseDrag(makeEvent(*ctrl, { ctr.x, ctr.y - 30.0f }, juce::ModifierKeys::leftButtonModifier));
+                    ctrl->mouseUp(makeEvent(*ctrl, { ctr.x, ctr.y - 30.0f }, juce::ModifierKeys::noModifiers));
+                    ctrl->mouseDoubleClick(makeEvent(*ctrl, ctr, juce::ModifierKeys::leftButtonModifier, 2));
+                }
+                ed->pg800Panel().stepToneNameCell(0, 3);
+                bool peekUnchanged = (proc.getUiSnapshot().toneNameChars == nameBeforePeek);
+                for (size_t pi = 0; pi < peekBaseline.size(); ++pi) {
+                    if (std::abs(proc.getParameters()[int(pi)]->getValue() - peekBaseline[pi]) > 1e-5f)
+                        peekUnchanged = false;
+                }
+                const bool peekReadoutOk = ed->pg800Panel().hoverReadoutText().startsWith("[PEEK]");
+                ed->pg800Panel().setPeekMode(false);
+                check(peekUnchanged && peekReadoutOk && rec.begins == 0 && rec.ends == 0,
+                      "PG-800 PEEK mode inspects parameters with 0 value mutations and 0 automation gestures");
+
+                // 10-character Tone Name edit ("OPENAMJX8P") directly via PG-800 display character cells
+                static constexpr const char* kTargetName = "OPENAMJX8P";
+                static constexpr const char* kAlpha = " ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-+*/.,:;'?!()[]<>";
+                for (int ci = 0; ci < 10; ++ci) {
+                    const auto cellCtr = ed->pg800Panel().toneNameCellBounds(ci).getCentre();
+                    ed->pg800Panel().mouseDoubleClick(
+                        makeEvent(ed->pg800Panel(), cellCtr, juce::ModifierKeys::leftButtonModifier, 2));
+                    int targetIdx = 0;
+                    while (kAlpha[targetIdx] != '\0' && kAlpha[targetIdx] != kTargetName[ci]) ++targetIdx;
+                    if (targetIdx > 1) ed->pg800Panel().stepToneNameCell(ci, targetIdx - 1);
+                    if (targetIdx >= 1) {
+                        ed->pg800Panel().mouseDown(
+                            makeEvent(ed->pg800Panel(), cellCtr, juce::ModifierKeys::leftButtonModifier));
+                    }
+                }
+                pumpBlocksPeak(proc, 2);
+                ed->refreshFromProcessorNow();
+                check(proc.getUiSnapshot().activeProgramName == "OPENAMJX8P",
+                      "PG-800 10-cell Tone Name editor writes all 10 characters ('OPENAMJX8P') cleanly");
+
                 // Mid-drag collapse cleanly closes active gesture!
+                rec.reset();
                 auto* freqCtrl = ed->pg800Panel().allParamControls().front();
                 freqCtrl->mouseDown(makeEvent(*freqCtrl, { 10.0f, 40.0f }, juce::ModifierKeys::leftButtonModifier));
                 ed->setPg800Expanded(false);
                 check(rec.begins == rec.ends && rec.activeCount == 0,
-                      "Collapsing PG-800 mid-drag cleanly terminates open automation gesture");
+                      "Collapsing Telemetry deck mid-drag cleanly terminates open automation gesture");
             }
 
             // Right-click on PG-800 toggle pill does NOT expand it!

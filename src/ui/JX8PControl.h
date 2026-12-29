@@ -29,7 +29,7 @@ public:
                 Style style,
                 float defaultNorm01 = 0.5f,
                 int numSteps = 0,
-                std::array<const char*, 4> stepLabels = {})
+                std::array<const char*, 6> stepLabels = {})
         : look_(look),
           paramId_(std::move(paramId)),
           label_(std::move(label)),
@@ -43,6 +43,16 @@ public:
         setTooltip(label_ + " — Double-click to reset; right-click or Alt-click for Lock / CC / Value");
     }
 
+    JX8PControl(const JX8PLook& look,
+                juce::String paramId,
+                juce::String label,
+                Style style,
+                float defaultNorm01,
+                int numSteps,
+                std::array<const char*, 4> stepLabels4)
+        : JX8PControl(look, std::move(paramId), std::move(label), style, defaultNorm01, numSteps,
+                      std::array<const char*, 6>{ stepLabels4[0], stepLabels4[1], stepLabels4[2], stepLabels4[3], nullptr, nullptr }) {}
+
     ~JX8PControl() override {
         cancelActiveGesture();
     }
@@ -52,6 +62,7 @@ public:
     std::function<void(const juce::String& paramId, float norm01)> onValueChanged;
     std::function<void(const juce::String& paramId, juce::Component& anchor, const juce::MouseEvent& e)> onContextMenu;
     std::function<void(const juce::String& paramId, const juce::String& label, bool entered)> onHoverChanged;
+    std::function<void(const juce::String& paramId)> onPeekInspect;
 
     const juce::String& paramId() const noexcept { return paramId_; }
     const juce::String& label() const noexcept { return label_; }
@@ -59,10 +70,15 @@ public:
     int numSteps() const noexcept { return numSteps_; }
     float normValue() const noexcept { return normVal_; }
     bool isDragging() const noexcept { return dragging_; }
+    bool isPeekMode() const noexcept { return peekMode_; }
 
     void setScrollWheelEnabled(bool enabled) noexcept { scrollEnabled_ = enabled; }
     void setDrawScaleTicks(bool draw) noexcept { drawTicks_ = draw; }
     void setShowBottomLabel(bool show) noexcept { showLabel_ = show; }
+    void setPeekMode(bool peek) {
+        if (peek) cancelActiveGesture();
+        peekMode_ = peek;
+    }
 
     void setNormValueFromHost(float norm01) {
         if (dragging_) return;
@@ -98,7 +114,7 @@ public:
             JX8PLook::drawFlutedRotaryKnob(g, area, normVal_, look_, hovered_ || dragging_);
         }
         if (style_ == Style::DetentedSwitch) {
-            const int steps = std::clamp(numSteps_, 2, 4);
+            const int steps = std::clamp(numSteps_, 2, 6);
             const int curStep = std::clamp(int(std::lround(normVal_ * float(steps - 1))), 0, steps - 1);
             JX8PLook::drawDetentedSlideSwitch(g, area, steps, curStep, stepLabels_.data(),
                                               look_, hovered_ || dragging_);
@@ -132,6 +148,10 @@ public:
             return;
         }
         if (!e.mods.isLeftButtonDown()) return;
+        if (peekMode_) {
+            if (onPeekInspect) onPeekInspect(paramId_);
+            return;
+        }
 
         dragging_ = true;
         dragLastY_ = e.position.y;
@@ -146,6 +166,10 @@ public:
     }
 
     void mouseDrag(const juce::MouseEvent& e) override {
+        if (peekMode_) {
+            if (onPeekInspect) onPeekInspect(paramId_);
+            return;
+        }
         if (!dragging_) return;
         if (style_ == Style::DetentedSwitch) {
             commitNorm(stepNormForY(e.position.y));
@@ -170,6 +194,10 @@ public:
 
     void mouseDoubleClick(const juce::MouseEvent& e) override {
         if (isMenuTrigger(e)) return;
+        if (peekMode_) {
+            if (onPeekInspect) onPeekInspect(paramId_);
+            return;
+        }
         beginGestureIfNeeded();
         normVal_ = std::clamp(defaultNorm_, 0.0f, 1.0f);
         if (onValueChanged) onValueChanged(paramId_, normVal_);
@@ -179,10 +207,14 @@ public:
 
     void mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override {
         if (!scrollEnabled_ || wheel.deltaY == 0.0f) return;
+        if (peekMode_) {
+            if (onPeekInspect) onPeekInspect(paramId_);
+            return;
+        }
         const float dir = (wheel.deltaY > 0.0f) ? 1.0f : -1.0f;
         float next = normVal_;
         if (style_ == Style::DetentedSwitch) {
-            const int steps = std::clamp(numSteps_, 2, 4);
+            const int steps = std::clamp(numSteps_, 2, 6);
             const int cur = std::clamp(int(std::lround(normVal_ * float(steps - 1))), 0, steps - 1);
             const int nxt = std::clamp(cur + (dir > 0.0f ? 1 : -1), 0, steps - 1);
             next = float(nxt) / float(steps - 1);
@@ -199,11 +231,13 @@ public:
 
 private:
     float stepNormForY(float y) const noexcept {
-        const int steps = std::clamp(numSteps_, 2, 4);
-        const float top = 6.0f;
-        const float bot = float(getHeight()) - (showLabel_ ? 20.0f : 6.0f);
-        const float h = std::max(12.0f, bot - top);
-        const float frac = std::clamp((bot - y) / h, 0.0f, 1.0f);
+        const int steps = std::clamp(numSteps_, 2, 6);
+        const float areaH = std::max(16.0f, float(getHeight()) - (showLabel_ ? 14.0f : 0.0f));
+        const float maxTrack = (steps >= 5) ? 124.0f : ((steps == 2) ? 68.0f : ((steps == 3) ? 84.0f : 102.0f));
+        const float trackH = std::max(16.0f, std::min(maxTrack, areaH - 16.0f));
+        const float top = areaH * 0.5f - trackH * 0.5f;
+        const float bot = top + trackH;
+        const float frac = std::clamp((bot - y) / trackH, 0.0f, 1.0f);
         const int step = std::clamp(int(std::lround(frac * float(steps - 1))), 0, steps - 1);
         return float(step) / float(steps - 1);
     }
@@ -235,10 +269,11 @@ private:
     float defaultNorm_ = 0.5f;
     float normVal_ = 0.5f;
     int numSteps_ = 0;
-    std::array<const char*, 4> stepLabels_{};
+    std::array<const char*, 6> stepLabels_{};
     bool scrollEnabled_ = true;
     bool drawTicks_ = true;
     bool showLabel_ = true;
+    bool peekMode_ = false;
     bool hovered_ = false;
     bool dragging_ = false;
     bool gestureActive_ = false;

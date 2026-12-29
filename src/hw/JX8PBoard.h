@@ -110,6 +110,7 @@ public:
     void setWorkRamParam(int paramIndex, uint8_t val7) noexcept {
         if (paramIndex >= 0 && paramIndex < 48) workRam_[0x070B + paramIndex] = val7 & 0x7Fu;
     }
+    void setToneNameChar(int idx0to9, uint8_t ascii7);
     int getBasicMidiChannel() const noexcept { return (workRam_[0x0773] >> 3) & 0x0F; }
     void pushTone59ToHardware(const std::array<uint8_t, 59>& tone);
     std::array<uint8_t, 59> captureEditTone59() const noexcept {

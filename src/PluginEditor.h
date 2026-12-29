@@ -9,6 +9,7 @@
 #include "ui/JX8PLook.h"
 #include "ui/KeyboardView.h"
 #include "ui/Pg800Panel.h"
+#include "ui/TelemetryPanel.h"
 #include "ui/VfdDisplay.h"
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <array>
@@ -29,11 +30,13 @@ class OpenJX8PEditor : public juce::AudioProcessorEditor,
                        public juce::FileDragAndDropTarget,
                        private juce::Timer {
 public:
-    static constexpr int kLogicalW   = 1440;
-    static constexpr int kTopBarH    = 34;
-    static constexpr int kFooterH    = 20;
-    static constexpr int kCollapsedH = 700;
-    static constexpr int kExpandedH  = 1240;
+    static constexpr int kLogicalW    = 1440;
+    static constexpr int kTopBarH     = 34;
+    static constexpr int kFooterH     = 20;
+    static constexpr int kProgrammerY = 446;
+    static constexpr int kKeybedY     = kProgrammerY + jx8p_ui::Pg800Panel::kDeckHeight;
+    static constexpr int kCollapsedH  = kKeybedY + 240;
+    static constexpr int kExpandedH   = kCollapsedH + jx8p_ui::TelemetryPanel::kDeckHeight;
     static constexpr int kCollapsedTotalH = kCollapsedH + kFooterH;
     static constexpr int kExpandedTotalH  = kExpandedH + kFooterH;
 
@@ -72,6 +75,7 @@ public:
     jx8p_ui::PerformanceWheelBay& wheelBay() noexcept { return wheelBay_; }
     jx8p_ui::KeyboardView& keyboardView() noexcept { return keyboard_; }
     jx8p_ui::Pg800Panel& pg800Panel() noexcept { return pg800_; }
+    jx8p_ui::TelemetryPanel& telemetryPanel() noexcept { return telemetry_; }
     suite::AnalogUnisonStrip& unisonStrip() noexcept { return unisonStrip_; }
     const std::vector<jx8p_ui::JX8PControl*>& leftCheekControls() const noexcept { return cheekControls_; }
     juce::Component& stageComponent() noexcept { return stage_; }
@@ -219,7 +223,7 @@ private:
     SafeTopButton abCopyBtn_{ "A>B" };
     SafeTopButton undoBtn_{ "UNDO" };
     SafeTopButton redoBtn_{ "REDO" };
-    SafeTopButton pg800ToggleBtn_{ "PG-800 v" };
+    SafeTopButton pg800ToggleBtn_{ "TELEMETRY v" };
     SafeTopButton settingsBtn_{ "SETTINGS" };
     SafeTopButton panicBtn_{ "PANIC" };
     juce::Rectangle<int> topMeterRect_;
@@ -230,6 +234,7 @@ private:
     jx8p_ui::PerformanceWheelBay wheelBay_{ look_ };
     jx8p_ui::KeyboardView keyboard_{ look_ };
     jx8p_ui::Pg800Panel pg800_{ proc_, look_ };
+    jx8p_ui::TelemetryPanel telemetry_{ proc_, look_ };
     suite::AnalogUnisonStrip unisonStrip_;
 
     juce::OwnedArray<jx8p_ui::JX8PControl> ownedCheekControls_;
@@ -241,7 +246,7 @@ private:
     jx8p_ui::JX8PControl* portaOnSw_ = nullptr;
     std::vector<jx8p_ui::JX8PControl*> cheekControls_;
 
-    juce::Rectangle<float> cartSlotRect_{ 24.0f, 84.0f, 128.0f, 36.0f };
+    juce::Rectangle<float> cartSlotRect_{ 24.0f, 76.0f, 128.0f, 36.0f };
     std::vector<MembranePadDef> pads_;
     std::vector<EditMapCell> editCells_;
 

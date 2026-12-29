@@ -8,15 +8,15 @@ Cross-platform JUCE 8 emulator of the **1985 JX-8P** dual-CPU programmable analo
 
 *Unofficial preservation project: unaffiliated with, endorsed by, or supported by any hardware manufacturer.*
 
-![OpenAM-JX8P 1985 JX-8P front panel](docs/screenshots/preview.png)
+![OpenAM-JX8P 1985 JX-8P front panel and integrated PG-800 hardware programmer](docs/screenshots/preview.png)
 
 [Install plugins with OpenVST Manager](https://github.com/alanmarcero/alan-m-OpenVSTManager/releases/latest) | [All plugins at alanmarcero.com/plugins](https://alanmarcero.com/plugins)
 
-## Built-in May 1985 PG-800 Programmer
+## Integrated May 1985 PG-800 Hardware Programmer & Collapsible Silicon Monitor
 
-Click **PG-800** in the top studio bar to expand the authentic 46-control **PG-800** programmer deck directly beneath the 61-key keybed (23 continuous sliders, 18 detented slide switches including the 2-position `VCA MODE` and 3-position `CHORUS`/`LFO WAVE`, 3 fluted rotary knobs, `MANUAL`/`WRITE` pushbuttons, Level 2 controls, and the separated Live Silicon Telemetry Bay).
+The full-width **May 1985 PG-800** hardware synthesizer programmer is mounted permanently in the main UI directly above the 61-key keybed (`1440 x 1158` default window), exposing all **44 Tone parameters** (23 long-throw sliders, 18 detented 2/3/4-position click switches, and 3 fluted rotary tune knobs across white-bordered pewter modules) alongside all **6 Level-2 and System parameters** (`74 BEND LFO DEPTH`, 6-mode `KEY ASSIGN`, 4-mode `AFTERTOUCH`, `UNISON DETUNE`, `MASTER A4 TUNE`, and `LOW-LATENCY SERIAL`), interactive 10-character `TONE NAME` cells, non-destructive `PEEK` value inspection, and `MANUAL` / `WRITE` / `PEEK` / `INIT` / `RAND` pushbuttons. Click **MONITOR** in the top studio bar (`1440 x 1430` expanded) to open the **Live Silicon Telemetry & Analog Monitor** deck beneath the keybed (stereo emerald oscilloscope, live `IR3R05` 4-pole VCF / `IC50` HPF and `ENV-1` / `ENV-2` ADSR contour plots, 24-voice VCF/VCA activity matrix, and `uPD8155H` silicon routing & hardware I/O controls).
 
-![OpenAM-JX8P expanded May 1985 PG-800 programmer](docs/screenshots/pg800-programmer.png)
+![OpenAM-JX8P with expanded Live Silicon Telemetry & Analog Monitor deck](docs/screenshots/pg800-programmer.png)
 
 ## Pre-Bundled JX-8P Presets (664 Tones, Zero EPROMs)
 

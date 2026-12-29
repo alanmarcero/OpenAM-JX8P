@@ -518,6 +518,14 @@ void JX8PBoard::pushTone59ToHardware(const std::array<uint8_t, 59>& tone) {
     workRam_[0x0780] = prevWorkSysex;
 }
 
+void JX8PBoard::setToneNameChar(int idx0to9, uint8_t ascii7) {
+    if (idx0to9 < 0 || idx0to9 >= 10) return;
+    const uint8_t ch = (ascii7 >= 0x20u && ascii7 <= 0x7Eu) ? (ascii7 & 0x7Fu) : uint8_t(' ');
+    workRam_[0x0700 + idx0to9] = ch;
+    if (hasRoms() && getEditMode() == 0)
+        vfd_.chars[6 + idx0to9] = static_cast<char>(ch);
+}
+
 void JX8PBoard::selectCartridgeSlot(int slot0to31) {
     if (!hasRoms()) return;
     cartridgeInserted_ = true;
