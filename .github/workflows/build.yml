@@ -172,10 +172,13 @@ jobs:
           cp presets/README.md "$STAGE/PRESETS-README.md"
           cp fonts/OFL-*.txt "$STAGE/"
           tar -czf "${STAGE}.tar.gz" "$STAGE"
+          zip -rq "${STAGE}.zip" "$STAGE"
       - uses: actions/upload-artifact@v4
         with:
           name: OpenAM-JX8P-Linux
-          path: OpenAM-JX8P-v*-Linux-x86_64.tar.gz
+          path: |
+            OpenAM-JX8P-v*-Linux-x86_64.zip
+            OpenAM-JX8P-v*-Linux-x86_64.tar.gz
 
   release:
     name: Publish GitHub Release Assets
