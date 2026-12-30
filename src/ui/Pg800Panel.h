@@ -119,6 +119,7 @@ private:
 
     JX8PUiSnapshot lastSnap_{};
     bool peekMode_ = false;
+    bool wasLearningReadout_ = false;
     bool scrollEnabled_ = true;
     int hoveredNameCell_ = -1;
     juce::String hoverReadout_{ "PG-800 READY | Hover or drag any control" };

@@ -1113,6 +1113,8 @@ void OpenJX8PProcessor::syncApvtsToEngineLocked() {
         standalone_.setMasterTuneHz(double(mt));
         forEachBoardLocked([&](auto& b) { b.analogMut().setMasterTuneHz(double(mt)); });
     }
+    const bool turbo = (MidiCcMapping::valueForEntry(ccTurboMidi_) > 0.5f) && rtSettings_.read().turboMidi;
+    forEachBoardLocked([&](auto& b) { b.setTurboSerial(turbo); });
 }
 
 OpenJX8PProcessor::ApvtsSyncBundle OpenJX8PProcessor::captureEngineToApvtsLocked() {
@@ -1266,6 +1268,11 @@ void OpenJX8PProcessor::sendMidiToActiveEngineLocked(const juce::MidiMessage& ms
             wakeExpansionBoardsLocked(60.0);
             standalone_.resetAllControllers();
             midiCc_.clearPerformance();
+            syncApvtsToEngineLocked();
+            return;
+        }
+        if (cc < 120 && midiCc_.applyCc(cc, val)) {
+            syncApvtsToEngineLocked();
             return;
         }
         if (cc == 1) {
@@ -1299,7 +1306,6 @@ void OpenJX8PProcessor::sendMidiToActiveEngineLocked(const juce::MidiMessage& ms
             standalone_.setHoldPedal(down);
             return;
         }
-        if (midiCc_.applyCc(cc, val)) return;
         if (board_.hasRoms()) {
             forEachBoardLocked([&](auto& b) { b.sendMidiBytes(raw, size_t(sz)); });
             wakeExpansionBoardsLocked(50.0);
@@ -1422,9 +1428,6 @@ void OpenJX8PProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
     }
 
     const auto rt = rtSettings_.read();
-    const float masterGain = std::clamp(MidiCcMapping::valueForEntry(ccMasterVol_), 0.0f, 1.5f);
-    const bool turbo = (MidiCcMapping::valueForEntry(ccTurboMidi_) > 0.5f) && rt.turboMidi;
-    forEachBoardLocked([&](auto& b) { b.setTurboSerial(turbo); });
     standalone_.setPolyphonyLimit(rt.polyphonyLimit);
 
     drainUiCommandsLocked();
@@ -1493,6 +1496,7 @@ void OpenJX8PProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
 
     // Apply unified master_volume strictly ONCE before SafetyLimiter.
     // It glides for 10 ms, so a change does not step at the block edge.
+    const float masterGain = std::clamp(MidiCcMapping::valueForEntry(ccMasterVol_), 0.0f, 1.5f);
     const float gainK = masterGainSm_ < 0.0f ? 1.0f : 1.0f - std::exp(-1.0f / (0.01f * float(sampleRate_)));
     for (int i = 0; i < numSamples; ++i) {
         masterGainSm_ += (masterGain - masterGainSm_) * gainK;

@@ -290,6 +290,9 @@ OpenJX8PEditor::OpenJX8PEditor(OpenJX8PProcessor& processor)
         unisonStrip_.ccAssignmentProvider = [this](const juce::String& id) {
             return proc_.midiCc().assignment(id);
         };
+        unisonStrip_.valueProvider = [this](const juce::String& id) {
+            return proc_.midiCc().valueFor(id);
+        };
         unisonStrip_.onParamContextMenu = [this](const juce::String& id, juce::Component& anchor, const juce::MouseEvent&) {
             showParamMenu({ id }, anchor);
         };
@@ -448,6 +451,11 @@ void OpenJX8PEditor::focusLost(FocusChangeType) {
 bool OpenJX8PEditor::keyPressed(const juce::KeyPress& key) {
     if (juce::Component::getCurrentlyModalComponent() != nullptr) return false;
     if (key == juce::KeyPress::escapeKey) {
+        if (proc_.midiCc().isLearning()) {
+            proc_.midiCc().cancelLearn();
+            refreshFromProcessorNow();
+            return true;
+        }
         ++auditionGen_;
         if (auditionActive_) {
             auditionActive_ = false;
@@ -1174,9 +1182,10 @@ void OpenJX8PEditor::syncUiFromSnapshot(const JX8PUiSnapshot& snap) {
 
     for (auto* c : cheekControls_) {
         if (auto* p = proc_.apvts.getParameter(c->paramId())) {
+            const float effVal = proc_.midiCc().valueFor(c->paramId());
             const int cc = proc_.midiCc().assignment(c->paramId());
             const juce::String ccTag = (cc >= 0) ? (" [CC " + juce::String(cc) + "]") : juce::String{};
-            c->setTooltip(p->getName(64) + ": " + p->getCurrentValueAsText() + ccTag
+            c->setTooltip(p->getName(64) + ": " + p->getText(p->convertTo0to1(effVal), 64) + ccTag
                           + " — Double-click to reset; right-click or Alt-click for Lock / CC / Value");
         }
     }

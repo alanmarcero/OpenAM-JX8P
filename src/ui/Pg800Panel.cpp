@@ -197,12 +197,12 @@ juce::String Pg800Panel::formatAuxReadout(const juce::String& id) const {
         return "Unison Detune: " + juce::String(int(lastSnap_.unisonDetune));
     if (id == "master_tune") {
         if (auto* p = proc_.apvts.getParameter("master_tune"))
-            return "Master Tune: " + p->getCurrentValueAsText();
+            return "Master Tune: " + p->getText(p->convertTo0to1(proc_.midiCc().valueFor("master_tune")), 64);
     }
     if (id == "turbo_midi")
         return juce::String("Serial Speed: ") + (lastSnap_.turboMidi ? "FAST" : "STANDARD");
     if (auto* p = proc_.apvts.getParameter(id))
-        return p->getName(48) + ": " + p->getCurrentValueAsText();
+        return p->getName(48) + ": " + p->getText(p->convertTo0to1(proc_.midiCc().valueFor(id)), 64);
     return id;
 }
 
@@ -418,13 +418,27 @@ void Pg800Panel::syncFromSnapshot(const JX8PUiSnapshot& snap) {
     }
     if (masterTuneCtrl_ != nullptr) {
         if (auto* p = proc_.apvts.getParameter("master_tune")) {
-            masterTuneCtrl_->setNormValueFromHost(p->convertTo0to1(float(snap.masterTuneHz)));
-            syncAuxTooltip(masterTuneCtrl_, "Master Tune: " + p->getCurrentValueAsText());
+            const float norm = p->convertTo0to1(proc_.midiCc().valueFor("master_tune"));
+            masterTuneCtrl_->setNormValueFromHost(norm);
+            syncAuxTooltip(masterTuneCtrl_, "Master Tune: " + p->getText(norm, 64));
         }
     }
     if (turboMidiCtrl_ != nullptr) {
         turboMidiCtrl_->setNormValueFromHost(snap.turboMidi ? 1.0f : 0.0f);
         syncAuxTooltip(turboMidiCtrl_, juce::String("Low-Latency Serial: ") + (snap.turboMidi ? "FAST" : "STANDARD"));
+    }
+
+    const bool isLearning = proc_.midiCc().isLearning();
+    if (isLearning) {
+        auto display = proc_.midiCc().learningDisplayName();
+        if (display.isEmpty()) display = "Parameter";
+        wasLearningReadout_ = true;
+        setHoverReadout("MIDI LEARN: " + display + " (Esc to cancel)");
+    }
+    if (!isLearning && wasLearningReadout_) {
+        wasLearningReadout_ = false;
+        setHoverReadout(peekMode_ ? "[PEEK] Touch any control to inspect stored value"
+                                  : "PG-800 READY | Hover or drag any control");
     }
 
     const bool nameDirty = (snap.toneNameChars != lastSnap_.toneNameChars)
@@ -654,7 +668,7 @@ void Pg800Panel::paintConsoleBay(juce::Graphics& g) const {
     g.setColour(juce::Colour(0xff1a3028));
     g.fillRect(dr.getX() + 6.0f, dr.getY() + 34.5f, dr.getWidth() - 12.0f, 0.8f);
 
-    g.setColour(peekMode_ ? Palette::kYellowPad : Palette::kVfdCore);
+    g.setColour((peekMode_ || wasLearningReadout_) ? Palette::kYellowPad : Palette::kVfdCore);
     g.setFont(look_.monoMedium(9.4f));
     g.drawFittedText(hoverReadout_, readoutTextRect_.toNearestInt(), juce::Justification::centredLeft, 2);
 }

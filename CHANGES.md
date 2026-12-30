@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.1.2
+- Added interactive MIDI Learn across all 63 parameters with top-level `MIDI Learn` and `MIDI Unlearn (CC N)` context-menu actions, a floating editor learn/learned banner with Esc/click cancellation, live PG-800 learn readout, DAW transport-stop CC 120-127 learn guarding, priority CC 0-119 routing (including CC 1, CC 7, and CC 64) with immediate DSP and UI sync, and live CC value reflection in the Analog Unison strip and control tooltips.
+
 ## 2.1.1
 - Fixed the PG-800 `PEEK` red slit LED failing to repaint when toggled off by invalidating the full `PROGRAMMER` module bay (covering the console display, slit LED, and 3-tier red bloom) and syncing `peekBtn_` toggle state.
 - Synced the `TelemetryPanel` `AUDITION CHORD` toggle button with processor state so `PANIC`, `Esc`, and Patch Browser auto-audition clear it back to OFF.

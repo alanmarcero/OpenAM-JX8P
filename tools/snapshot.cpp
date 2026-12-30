@@ -376,21 +376,37 @@ int runComprehensiveTests() {
                   "selectBankAndSlot loads Alan M Bank A slot 1 cleanly");
         }
 
-        // 8) Bug #12: Strict 3-item Right-click / Alt-click menu contract (ZERO extra items!)
+        // 8) Right-click / Alt-click menu contract: Lock Param, MIDI Learn, [MIDI Unlearn], CC Assignment, Value
         {
-            juce::PopupMenu menu;
-            std::vector<float> vals;
-            proc.midiCc().buildContextMenu(menu, "pg_23", vals);
-            std::vector<juce::String> topLabels;
-            juce::PopupMenu::MenuItemIterator it(menu);
-            while (it.next()) {
-                if (!it.getItem().isSeparator) topLabels.push_back(it.getItem().text);
-            }
-            check(topLabels.size() == 3
-                      && topLabels[0] == "Lock Param"
-                      && topLabels[1] == "CC Assignment"
-                      && topLabels[2] == "Value",
-                  "Right-click / Alt-click menu contains strictly 3 items: Lock Param, CC Assignment, Value");
+            auto readTopLabels = [&](juce::StringRef id) {
+                juce::PopupMenu menu;
+                std::vector<float> vals;
+                proc.midiCc().buildContextMenu(menu, id, vals);
+                std::vector<juce::String> labels;
+                juce::PopupMenu::MenuItemIterator it(menu);
+                while (it.next()) {
+                    if (!it.getItem().isSeparator) labels.push_back(it.getItem().text);
+                }
+                return labels;
+            };
+            proc.midiCc().cancelLearn();
+            proc.midiCc().assignCc("pg_23", -1);
+            const auto unassigned = readTopLabels("pg_23");
+            proc.midiCc().assignCc("pg_23", 74);
+            const auto assigned = readTopLabels("pg_23");
+            proc.midiCc().assignCc("pg_23", -1);
+            check(unassigned.size() == 4
+                      && unassigned[0] == "Lock Param"
+                      && unassigned[1] == "MIDI Learn"
+                      && unassigned[2] == "CC Assignment"
+                      && unassigned[3] == "Value"
+                      && assigned.size() == 5
+                      && assigned[0] == "Lock Param"
+                      && assigned[1] == "MIDI Learn"
+                      && assigned[2] == "MIDI Unlearn (CC 74)"
+                      && assigned[3] == "CC Assignment"
+                      && assigned[4] == "Value",
+                  "Right-click / Alt-click menu contains Lock Param, MIDI Learn, conditional MIDI Unlearn, CC Assignment, Value");
         }
 
         // 9) classifyDroppedFiles() pure test
@@ -738,6 +754,68 @@ int runComprehensiveTests() {
                 btn.mouseDown(makeEvent(btn, btn.getLocalBounds().toFloat().getCentre(),
                                         juce::ModifierKeys::rightButtonModifier));
                 check(ed->isPg800Expanded() == wasExp, "Right-click on PG-800 toggle does not expand/collapse");
+            }
+
+            // Interactive MIDI Learn: CC 120-123 guard, CC 64 capture in processBlock, DSP/UI sync, Unison live sync, banner & Esc priority
+            {
+                auto& cc = proc.midiCc();
+                cc.cancelLearn();
+                cc.assignCc("pg_23", -1);
+                cc.assignCc(suite::kParamUnisonOn, -1);
+                const int baseChildren = ed->getNumChildComponents();
+
+                cc.startLearn("pg_23", &ed->pg800Panel());
+                ed->refreshFromProcessorNow();
+                const bool armedOk = cc.isLearning()
+                    && cc.isLearning("pg_23")
+                    && cc.learningDisplayName().isNotEmpty()
+                    && ed->getNumChildComponents() == baseChildren + 1
+                    && ed->pg800Panel().hoverReadoutText().startsWith("MIDI LEARN:");
+
+                juce::MidiBuffer modeMidi;
+                for (int modeCc : { 120, 121, 123 })
+                    modeMidi.addEvent(juce::MidiMessage::controllerEvent(1, modeCc, 0), 0);
+                pumpBlocksPeak(proc, 1, &modeMidi);
+                const bool modeCcIgnored = cc.isLearning("pg_23") && cc.assignment("pg_23") == -1;
+
+                juce::MidiBuffer cc64Midi;
+                cc64Midi.addEvent(juce::MidiMessage::controllerEvent(1, 64, 100), 0);
+                pumpBlocksPeak(proc, 1, &cc64Midi);
+                const auto snapAfter = proc.getUiSnapshot();
+                const bool capturedCc64 = !cc.isLearning()
+                    && cc.assignment("pg_23") == 64
+                    && cc.hasMapping(64)
+                    && std::abs(cc.valueFor("pg_23") - 100.0f) < 1.5f
+                    && snapAfter.params[23] == 100;
+                const bool hostNotifiedOnce = cc.flushHostNotification() && !cc.flushHostNotification();
+
+                cc.assignCc(suite::kParamUnisonOn, 20);
+                juce::MidiBuffer uniMidi;
+                uniMidi.addEvent(juce::MidiMessage::controllerEvent(1, 20, 127), 0);
+                pumpBlocksPeak(proc, 1, &uniMidi);
+                ed->refreshFromProcessorNow();
+                const bool unisonUiSynced = ed->unisonStrip().isUnisonEnabled();
+                cc.assignCc(suite::kParamUnisonOn, -1);
+                cc.clearOverride(suite::kParamUnisonOn);
+
+                cc.assignCc("pg_23", -1);
+                cc.clearOverride("pg_23");
+                const bool unlearned = cc.assignment("pg_23") == -1 && !cc.hasMapping(64);
+                cc.cancelLearn();
+
+                ed->toggleBrowserOverlay(true);
+                const int childrenWithOverlay = ed->getNumChildComponents();
+                cc.startLearn("master_volume", &ed->pg800Panel());
+                const bool bannerAttached = ed->getNumChildComponents() == childrenWithOverlay + 1;
+                const bool escHandled = ed->keyPressed(juce::KeyPress(juce::KeyPress::escapeKey));
+                const bool cancelledCleanly = !cc.isLearning()
+                    && ed->isBrowserOverlayOpen()
+                    && ed->getNumChildComponents() == childrenWithOverlay;
+                ed->toggleBrowserOverlay(false);
+                ed->refreshFromProcessorNow();
+                check(armedOk && modeCcIgnored && capturedCc64 && hostNotifiedOnce && unisonUiSynced
+                          && unlearned && bannerAttached && escHandled && cancelledCleanly,
+                      "Interactive MIDI Learn guards CC 120-123, captures CC 64 in processBlock, updates DSP/UI & Unison strip, notifies host, unlearns, and cancels banner on Esc");
             }
 
             // Hover-transition repaint gating check
