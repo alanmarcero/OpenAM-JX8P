@@ -746,6 +746,7 @@ void OpenJX8PProcessor::sendPanicLocked() {
     clearHwVoiceRoutingLocked();
     hwBoardSyncSamples_ = savedSync;
     midiActiveNotes_.fill(false);
+    auditionChordActive_ = false;
     mappedNoteForInput_.fill(-1);
     safetyLimiter_.reset();
     setToastLocked("All Notes Off", 2.0);
@@ -969,6 +970,7 @@ void OpenJX8PProcessor::drainUiCommandsLocked() {
             }
             case UiCmd::Type::Audition: {
                 static constexpr int kNotes[5] = { 48, 55, 59, 62, 64 };
+                auditionChordActive_ = (c.i1 != 0);
                 const uint8_t ch = uint8_t(board_.getBasicMidiChannel() & 0x0F);
                 for (int n : kNotes) {
                     if (board_.hasRoms()) {
@@ -2643,6 +2645,7 @@ void OpenJX8PProcessor::refreshSnapshotLocked() {
     s.internalProtect = board_.getInternalProtect();
     s.cartridgeInserted = board_.getCartridgeInserted();
     s.cartridgeProtect = board_.getCartridgeProtect();
+    s.auditionChordActive = auditionChordActive_;
     s.peakL = demoFrozen_ ? 0.58f : std::max(peakL_.load(std::memory_order_relaxed), safetyLimiter_.peakL());
     s.peakR = demoFrozen_ ? 0.54f : std::max(peakR_.load(std::memory_order_relaxed), safetyLimiter_.peakR());
     s.limiterGrDb = safetyLimiter_.gainReductionDb();
@@ -2698,6 +2701,7 @@ JX8PUiSnapshot OpenJX8PProcessor::getUiSnapshot() const {
     s.internalProtect = pod.internalProtect;
     s.cartridgeInserted = pod.cartridgeInserted;
     s.cartridgeProtect = pod.cartridgeProtect;
+    s.auditionChordActive = pod.auditionChordActive;
     s.chorusMode = pod.chorusMode;
     s.dco1Wave = pod.dco1Wave;
     s.dco2Wave = pod.dco2Wave;

@@ -657,9 +657,50 @@ int runComprehensiveTests() {
                         peekUnchanged = false;
                 }
                 const bool peekReadoutOk = ed->pg800Panel().hoverReadoutText().startsWith("[PEEK]");
-                ed->pg800Panel().setPeekMode(false);
-                check(peekUnchanged && peekReadoutOk && rec.begins == 0 && rec.ends == 0,
-                      "PG-800 PEEK mode inspects parameters with 0 value mutations and 0 automation gestures");
+                // Verify PEEK slit LED renders bright red when ON and returns to dark unlit when toggled OFF via click.
+                const auto pb = ed->pg800Panel().peekButtonBounds();
+                const int ledX = pb.getCentreX();
+                const int ledY = pb.getY() - 7;
+                auto samplePeekLed = [&]() {
+                    juce::Image img(juce::Image::ARGB, ed->pg800Panel().getWidth(), ed->pg800Panel().getHeight(), true);
+                    {
+                        juce::Graphics g(img);
+                        ed->pg800Panel().paint(g);
+                    }
+                    return img.getPixelAt(ledX, ledY);
+                };
+                const auto ledOnCol = samplePeekLed();
+                juce::TextButton* peekBtn = nullptr;
+                for (int ci = 0; ci < ed->pg800Panel().getNumChildComponents(); ++ci) {
+                    if (auto* b = dynamic_cast<juce::TextButton*>(ed->pg800Panel().getChildComponent(ci));
+                        b != nullptr && b->getButtonText() == "PEEK") {
+                        peekBtn = b;
+                        break;
+                    }
+                }
+                if (peekBtn != nullptr) {
+                    juce::Component& bc = *peekBtn;
+                    const auto ctr = peekBtn->getLocalBounds().toFloat().getCentre();
+                    bc.mouseDown(makeEvent(*peekBtn, ctr, juce::ModifierKeys::leftButtonModifier));
+                    bc.mouseUp(makeEvent(*peekBtn, ctr, juce::ModifierKeys::noModifiers));
+                }
+                if (peekBtn == nullptr)
+                    ed->pg800Panel().setPeekMode(false);
+                const auto ledOffCol = samplePeekLed();
+                const bool peekLedClears = !ed->pg800Panel().isPeekMode()
+                    && (peekBtn == nullptr || !peekBtn->getToggleState())
+                    && ledOnCol.getRed() > 200 && ledOffCol.getRed() < 100;
+                check(peekUnchanged && peekReadoutOk && peekLedClears && rec.begins == 0 && rec.ends == 0,
+                      "PG-800 PEEK mode inspects parameters with 0 mutations, 0 gestures, and LED turns off on toggle");
+
+                // Verify AUDITION CHORD toggle syncs back to OFF when PANIC silences the chord.
+                proc.triggerAuditionChord(true);
+                ed->refreshFromProcessorNow();
+                const bool auditionLit = proc.getUiSnapshot().auditionChordActive;
+                proc.allNotesOff();
+                ed->refreshFromProcessorNow();
+                check(auditionLit && !proc.getUiSnapshot().auditionChordActive,
+                      "AUDITION CHORD snapshot state tracks active chord and clears on PANIC");
 
                 // 10-character Tone Name edit ("OPENAMJX8P") directly via PG-800 display character cells
                 static constexpr const char* kTargetName = "OPENAMJX8P";

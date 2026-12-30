@@ -306,6 +306,8 @@ OpenJX8PEditor::OpenJX8PEditor(OpenJX8PProcessor& processor)
     telemetry_.setVisible(pg800Expanded_);
     pg800ToggleBtn_.setButtonText("MONITOR  ");
     pg800ToggleBtn_.chevron = pg800Expanded_ ? SafeTopButton::Chevron::Up : SafeTopButton::Chevron::Down;
+    pg800ToggleBtn_.setColour(juce::TextButton::buttonColourId,
+                              pg800Expanded_ ? juce::Colour(0xff195341) : jx8p_ui::Palette::kTopBarSurface);
 
     // Configure aspect-ratio-locked resizable window (never storing expanded height as savedEditorH_).
     const int targetTotalH = pg800Expanded_ ? kExpandedTotalH : kCollapsedTotalH;
@@ -1222,10 +1224,16 @@ void OpenJX8PEditor::syncUiFromSnapshot(const JX8PUiSnapshot& snap) {
         || (lastSnap_.leds.atBrilliance != snap.leds.atBrilliance)
         || (lastSnap_.leds.atVolume != snap.leds.atVolume)
         || (lastSnap_.statusToast != snap.statusToast);
-    const bool meterChanged = std::abs(lastSnap_.peakL - snap.peakL) > 0.008f
-                           || std::abs(lastSnap_.peakR - snap.peakR) > 0.008f;
+    const bool meterChanged = std::abs(lastPaintedPeakL_ - snap.peakL) > 0.008f
+                           || std::abs(lastPaintedPeakR_ - snap.peakR) > 0.008f
+                           || (snap.peakL == 0.0f && lastPaintedPeakL_ != 0.0f)
+                           || (snap.peakR == 0.0f && lastPaintedPeakR_ != 0.0f);
 
     lastSnap_ = snap;
+    if (visualChanged || meterChanged) {
+        lastPaintedPeakL_ = snap.peakL;
+        lastPaintedPeakR_ = snap.peakR;
+    }
     if (visualChanged) stage_.repaint();
     if (!visualChanged && meterChanged) stage_.repaint(topMeterRect_);
 }

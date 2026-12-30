@@ -120,7 +120,8 @@ Pg800Panel::Pg800Panel(OpenJX8PProcessor& proc, const JX8PLook& look)
     };
 
     setupBtn(peekBtn_, Palette::kYellowPad.darker(0.18f), Palette::kYellowInk,
-             "PEEK Mode — Inspect stored parameter values without mutating the active tone");
+             "PEEK Mode — Lock controls to inspect stored values by click or drag without mutating the active tone");
+    peekBtn_.setColour(juce::TextButton::buttonOnColourId, juce::Colour(0xff195341));
     peekBtn_.setClickingTogglesState(false);
     peekBtn_.onClick = [this]() { setPeekMode(!peekMode_); };
 
@@ -269,13 +270,16 @@ void Pg800Panel::setPeekMode(bool enabled) {
     if (peekMode_ == enabled) return;
     peekMode_ = enabled;
     for (auto* c : allControls_) c->setPeekMode(peekMode_);
+    peekBtn_.setToggleState(peekMode_, juce::dontSendNotification);
     peekBtn_.setColour(juce::TextButton::buttonColourId,
                        peekMode_ ? juce::Colour(0xff195341) : Palette::kYellowPad.darker(0.18f));
     peekBtn_.setColour(juce::TextButton::textColourOffId,
                        peekMode_ ? Palette::kVfdCore : Palette::kYellowInk);
     setHoverReadout(peekMode_ ? "[PEEK] Touch any control to inspect stored value"
                               : "PG-800 LIVE: Controls transmit directly");
-    repaint(consoleDisplayRect_.toNearestInt());
+    // Repaint the full PROGRAMMER module bay so peekSlit and its bloom above peekBtn_ always clear/light.
+    const auto bay = moduleBoxes_[11].rect.isEmpty() ? getLocalBounds() : moduleBoxes_[11].rect.toNearestInt();
+    repaint(bay);
 }
 
 void Pg800Panel::cancelAllGestures() {

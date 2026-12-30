@@ -272,6 +272,8 @@ private:
     uint32_t blinkTick_ = 0;
     uint64_t auditionGen_ = 0;
     bool auditionActive_ = false;
+    float lastPaintedPeakL_ = -1.0f;
+    float lastPaintedPeakR_ = -1.0f;
     std::array<bool, 128> qwertyHeldNotes_{};
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(OpenJX8PEditor)

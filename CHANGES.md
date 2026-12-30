@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.1.1
+- Fixed the PG-800 `PEEK` red slit LED failing to repaint when toggled off by invalidating the full `PROGRAMMER` module bay (covering the console display, slit LED, and 3-tier red bloom) and syncing `peekBtn_` toggle state.
+- Synced the `TelemetryPanel` `AUDITION CHORD` toggle button with processor state so `PANIC`, `Esc`, and Patch Browser auto-audition clear it back to OFF.
+- Fixed the top-bar stereo output meter decay stall by tracking the last painted peak levels with a zero-crossing guard, and restored the active `MONITOR` button highlight color when reopening the editor expanded.
+
 ## 2.1.0
 - Mounted the full-width May 1985 **PG-800** Hardware Synthesizer Programmer permanently in the main UI directly above the 61-key keybed (`1440 x 1158` default window), exposing all 44 Tone parameters across 11 white-bordered pewter modules (`DCO-1`, `DCO-2`, `DCO MOD`, `MIXER`, `VCF`, `VCA`, `CHORUS`, `LFO`, `ENVELOPE-1`, `ENVELOPE-2`, `ASSIGN / TUNE`) alongside all 6 Level-2 and System parameters (`74 BEND LFO DEPTH`, 6-mode `KEY ASSIGN`, 4-mode `AFTERTOUCH`, `UNISON DETUNE`, `MASTER A4 TUNE`, and `LOW-LATENCY SERIAL`), interactive 10-character `TONE NAME` cells, non-destructive `PEEK` inspection mode, and `MANUAL` / `WRITE` / `PEEK` / `INIT` / `RAND` tactile hardware pushbuttons.
 - Added lock-free 10-character Tone Name editing (`setToneNameChar`) synced directly to both Standalone Silicon and stacked dual-CPU v2.1 hardware RAM and VFD.

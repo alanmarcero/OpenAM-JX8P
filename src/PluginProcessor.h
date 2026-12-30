@@ -71,6 +71,7 @@ struct JX8PUiSnapshot {
     bool internalProtect = false;
     bool cartridgeInserted = true;
     bool cartridgeProtect = false;
+    bool auditionChordActive = false;
 
     jx8p::JX8PAnalog::ChorusMode chorusMode = jx8p::JX8PAnalog::ChorusMode::Off;
     jx8p::JX8PAnalog::Wave dco1Wave = jx8p::JX8PAnalog::Wave::Saw;
@@ -131,6 +132,7 @@ struct JX8PUiSnapshotPod {
     bool internalProtect = false;
     bool cartridgeInserted = true;
     bool cartridgeProtect = false;
+    bool auditionChordActive = false;
     jx8p::JX8PAnalog::ChorusMode chorusMode = jx8p::JX8PAnalog::ChorusMode::Off;
     jx8p::JX8PAnalog::Wave dco1Wave = jx8p::JX8PAnalog::Wave::Saw;
     jx8p::JX8PAnalog::Wave dco2Wave = jx8p::JX8PAnalog::Wave::Saw;
@@ -443,6 +445,7 @@ private:
     double sampleRate_ = 48000.0;
     float masterGainSm_ = -1.0f; // smoothed master_volume, -1 before the first block
     bool bypassReleased_ = false;
+    bool auditionChordActive_ = false;
     bool hostWasPlaying_ = false;
     double midiClockPhase_ = 0.0;
     float lastCpuPct_ = 0.0f;

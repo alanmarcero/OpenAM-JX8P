@@ -91,6 +91,7 @@ TelemetryPanel::TelemetryPanel(OpenJX8PProcessor& proc, const JX8PLook& look)
 }
 
 void TelemetryPanel::syncFromSnapshot(const JX8PUiSnapshot& snap) {
+    auditionBtn_.setToggleState(snap.auditionChordActive, juce::dontSendNotification);
     cartToggleBtn_.setToggleState(snap.cartridgeInserted, juce::dontSendNotification);
     cartToggleBtn_.setButtonText(snap.cartridgeInserted ? "M-16C INSERTED" : "M-16C EJECTED");
     protectBtn_.setToggleState(snap.internalProtect, juce::dontSendNotification);
