@@ -120,7 +120,7 @@ Pg800Panel::Pg800Panel(OpenJX8PProcessor& proc, const JX8PLook& look)
     };
 
     setupBtn(peekBtn_, Palette::kYellowPad.darker(0.18f), Palette::kYellowInk,
-             "PEEK Mode — Lock controls to inspect stored values by click or drag without mutating the active tone");
+             "PEEK Mode — Show stored parameter values in the PG-800 display on hover");
     peekBtn_.setColour(juce::TextButton::buttonOnColourId, juce::Colour(0xff195341));
     peekBtn_.setClickingTogglesState(false);
     peekBtn_.onClick = [this]() { setPeekMode(!peekMode_); };
@@ -164,18 +164,12 @@ void Pg800Panel::wireControl(JX8PControl* ctrl, int specIdx) {
         if (onParamContextMenu) onParamContextMenu(id, anchor, e);
     };
     ctrl->onHoverChanged = [this, specIdx](const juce::String& id, const juce::String& lbl, bool entered) {
+        if (!peekMode_) return;
         const auto& sp = jx8p::toneParamSpecs()[size_t(specIdx)];
         const int v = int(lastSnap_.params[sp.paramIndex]);
         const juce::String fmt = juce::String(jx8p::formatToneParamValue(sp, v));
-        const juce::String prefix = peekMode_ ? "[PEEK] " : "";
-        if (entered) setHoverReadout(prefix + juce::String(sp.editCode) + " " + sp.fullName + ": " + fmt);
+        if (entered) setHoverReadout(juce::String(sp.editCode) + " " + sp.fullName + ": " + fmt);
         if (onParamHover) onParamHover(id, lbl, fmt, entered);
-    };
-    ctrl->onPeekInspect = [this, specIdx](const juce::String&) {
-        const auto& sp = jx8p::toneParamSpecs()[size_t(specIdx)];
-        const int v = int(lastSnap_.params[sp.paramIndex]);
-        const juce::String fmt = juce::String(jx8p::formatToneParamValue(sp, v));
-        setHoverReadout("[PEEK] " + juce::String(sp.editCode) + " " + sp.fullName + ": " + fmt);
     };
 }
 
@@ -251,13 +245,10 @@ void Pg800Panel::wireAuxControl(JX8PControl* ctrl) {
         if (onParamContextMenu) onParamContextMenu(id, anchor, e);
     };
     ctrl->onHoverChanged = [this](const juce::String& id, const juce::String& lbl, bool entered) {
+        if (!peekMode_) return;
         const juce::String txt = formatAuxReadout(id);
-        const juce::String prefix = peekMode_ ? "[PEEK] " : "";
-        if (entered) setHoverReadout(prefix + txt);
+        if (entered) setHoverReadout(txt);
         if (onParamHover) onParamHover(id, lbl, txt, entered);
-    };
-    ctrl->onPeekInspect = [this](const juce::String& id) {
-        setHoverReadout("[PEEK] " + formatAuxReadout(id));
     };
 }
 
@@ -269,14 +260,15 @@ void Pg800Panel::setScrollWheelEnabled(bool enabled) {
 void Pg800Panel::setPeekMode(bool enabled) {
     if (peekMode_ == enabled) return;
     peekMode_ = enabled;
-    for (auto* c : allControls_) c->setPeekMode(peekMode_);
     peekBtn_.setToggleState(peekMode_, juce::dontSendNotification);
     peekBtn_.setColour(juce::TextButton::buttonColourId,
                        peekMode_ ? juce::Colour(0xff195341) : Palette::kYellowPad.darker(0.18f));
     peekBtn_.setColour(juce::TextButton::textColourOffId,
                        peekMode_ ? Palette::kVfdCore : Palette::kYellowInk);
-    setHoverReadout(peekMode_ ? "[PEEK] Touch any control to inspect stored value"
-                              : "PG-800 LIVE: Controls transmit directly");
+    setHoverReadout(peekMode_ ? "PEEK: Hover any control to inspect value"
+                              : "PG-800 READY");
+    syncFromSnapshot(lastSnap_);
+    if (onPatchMutated) onPatchMutated();
     // Repaint the full PROGRAMMER module bay so peekSlit and its bloom above peekBtn_ always clear/light.
     const auto bay = moduleBoxes_[11].rect.isEmpty() ? getLocalBounds() : moduleBoxes_[11].rect.toNearestInt();
     repaint(bay);
@@ -299,11 +291,6 @@ juce::Rectangle<float> Pg800Panel::toneNameCellBounds(int idx0to9) const noexcep
 
 void Pg800Panel::stepToneNameCell(int idx0to9, int delta) {
     if (idx0to9 < 0 || idx0to9 >= kToneNameLen || delta == 0) return;
-    if (peekMode_) {
-        setHoverReadout("[PEEK] Tone Name [" + juce::String(idx0to9 + 1) + "]: '"
-                        + juce::String::charToString(lastSnap_.toneNameChars[size_t(idx0to9)]) + "'");
-        return;
-    }
     const int cur = findAlphabetIndex(lastSnap_.toneNameChars[size_t(idx0to9)]);
     const int next = (cur + (delta % kToneAlphabetLen) + kToneAlphabetLen) % kToneAlphabetLen;
     const char nextCh = kToneAlphabet[next];
@@ -334,7 +321,7 @@ void Pg800Panel::mouseDown(const juce::MouseEvent& e) {
 void Pg800Panel::mouseDoubleClick(const juce::MouseEvent& e) {
     if (isMenuTrigger(e)) return;
     const int cell = hitTestToneNameCell(e.position);
-    if (cell < 0 || peekMode_) return;
+    if (cell < 0) return;
     lastSnap_.toneNameChars[size_t(cell)] = ' ';
     proc_.setToneNameChar(cell, ' ');
     setHoverReadout("Tone Name [" + juce::String(cell + 1) + "/10]: cleared");
@@ -354,6 +341,10 @@ void Pg800Panel::mouseMove(const juce::MouseEvent& e) {
     if (cell >= 0) {
         setTooltip("Tone Name Character " + juce::String(cell + 1)
                    + " — Click or scroll to step A-Z / 0-9; Shift-click steps back; double-click clears to space");
+        if (peekMode_) {
+            setHoverReadout("Tone Name [" + juce::String(cell + 1) + "/10]: '"
+                            + juce::String::charToString(lastSnap_.toneNameChars[size_t(cell)]) + "'");
+        }
     }
     if (cell < 0 && getTooltip().isNotEmpty()) setTooltip({});
     if (cell == hoveredNameCell_) return;
@@ -382,27 +373,29 @@ void Pg800Panel::syncFromSnapshot(const JX8PUiSnapshot& snap) {
         toneControls_[i]->setNormValueFromHost(norm);
         const int cc = proc_.midiCc().assignment(sp.apvtsId);
         const juce::String ccTag = (cc >= 0) ? (" [CC " + juce::String(cc) + "]") : juce::String{};
+        const juce::String valTag = peekMode_ ? (": " + juce::String(jx8p::formatToneParamValue(sp, val7))) : juce::String{};
         toneControls_[i]->setTooltip(
-            juce::String(sp.editCode) + " " + sp.fullName + ": " + juce::String(jx8p::formatToneParamValue(sp, val7))
+            juce::String(sp.editCode) + " " + sp.fullName + valTag
             + ccTag + " — Double-click to reset; right-click or Alt-click for Lock / CC / Value");
         ++i;
     }
 
-    auto syncAuxTooltip = [this](JX8PControl* ctrl, const juce::String& summary) {
+    auto syncAuxTooltip = [this](JX8PControl* ctrl, const juce::String& title, const juce::String& val) {
         if (ctrl == nullptr) return;
         const int cc = proc_.midiCc().assignment(ctrl->paramId());
         const juce::String ccTag = (cc >= 0) ? (" [CC " + juce::String(cc) + "]") : juce::String{};
-        ctrl->setTooltip(summary + ccTag + " — Double-click to reset; right-click or Alt-click for Lock / CC / Value");
+        const juce::String valTag = peekMode_ ? (": " + val) : juce::String{};
+        ctrl->setTooltip(title + valTag + ccTag + " — Double-click to reset; right-click or Alt-click for Lock / CC / Value");
     };
 
     if (bendLfoCtrl_ != nullptr) {
         bendLfoCtrl_->setNormValueFromHost(float(snap.bendLfoDepth) / 127.0f);
-        syncAuxTooltip(bendLfoCtrl_, "74 Bend LFO Depth: " + juce::String((int(snap.bendLfoDepth) * 100) >> 7));
+        syncAuxTooltip(bendLfoCtrl_, "74 Bend LFO Depth", juce::String((int(snap.bendLfoDepth) * 100) >> 7));
     }
     if (keyAssignCtrl_ != nullptr) {
         const int kaIdx = jx8p::keyAssignHwCodeToIndex(snap.keyAssignMode);
         keyAssignCtrl_->setNormValueFromHost(float(kaIdx) / 5.0f);
-        syncAuxTooltip(keyAssignCtrl_, "Key Assign Mode: " + juce::String(jx8p::keyAssignModeLabel(kaIdx)));
+        syncAuxTooltip(keyAssignCtrl_, "Key Assign Mode", juce::String(jx8p::keyAssignModeLabel(kaIdx)));
     }
     if (atModeCtrl_ != nullptr) {
         int atIdx = 0;
@@ -410,22 +403,22 @@ void Pg800Panel::syncFromSnapshot(const JX8PUiSnapshot& snap) {
         if ((snap.aftertouchMask & 0x02u) != 0) atIdx = 2;
         if ((snap.aftertouchMask & 0x04u) != 0) atIdx = 3;
         atModeCtrl_->setNormValueFromHost(float(atIdx) / 3.0f);
-        syncAuxTooltip(atModeCtrl_, "Aftertouch Mode: " + juce::String(jx8p::aftertouchModeLabel(atIdx)));
+        syncAuxTooltip(atModeCtrl_, "Aftertouch Mode", juce::String(jx8p::aftertouchModeLabel(atIdx)));
     }
     if (uniDetuneCtrl_ != nullptr) {
         uniDetuneCtrl_->setNormValueFromHost(float(snap.unisonDetune) / 127.0f);
-        syncAuxTooltip(uniDetuneCtrl_, "Unison Detune: " + juce::String(int(snap.unisonDetune)));
+        syncAuxTooltip(uniDetuneCtrl_, "Unison Detune", juce::String(int(snap.unisonDetune)));
     }
     if (masterTuneCtrl_ != nullptr) {
         if (auto* p = proc_.apvts.getParameter("master_tune")) {
             const float norm = p->convertTo0to1(proc_.midiCc().valueFor("master_tune"));
             masterTuneCtrl_->setNormValueFromHost(norm);
-            syncAuxTooltip(masterTuneCtrl_, "Master Tune: " + p->getText(norm, 64));
+            syncAuxTooltip(masterTuneCtrl_, "Master Tune", p->getText(norm, 64));
         }
     }
     if (turboMidiCtrl_ != nullptr) {
         turboMidiCtrl_->setNormValueFromHost(snap.turboMidi ? 1.0f : 0.0f);
-        syncAuxTooltip(turboMidiCtrl_, juce::String("Low-Latency Serial: ") + (snap.turboMidi ? "FAST" : "STANDARD"));
+        syncAuxTooltip(turboMidiCtrl_, "Low-Latency Serial", snap.turboMidi ? "FAST" : "STANDARD");
     }
 
     const bool isLearning = proc_.midiCc().isLearning();
@@ -437,8 +430,8 @@ void Pg800Panel::syncFromSnapshot(const JX8PUiSnapshot& snap) {
     }
     if (!isLearning && wasLearningReadout_) {
         wasLearningReadout_ = false;
-        setHoverReadout(peekMode_ ? "[PEEK] Touch any control to inspect stored value"
-                                  : "PG-800 READY | Hover or drag any control");
+        setHoverReadout(peekMode_ ? "PEEK: Hover any control to inspect value"
+                                  : "PG-800 READY");
     }
 
     const bool nameDirty = (snap.toneNameChars != lastSnap_.toneNameChars)

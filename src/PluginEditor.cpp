@@ -193,8 +193,9 @@ OpenJX8PEditor::OpenJX8PEditor(OpenJX8PProcessor& processor)
             showParamMenu({ id }, anchor);
         };
         c->onHoverChanged = [this](const juce::String& id, const juce::String& lbl, bool entered) {
-            if (auto* p = proc_.apvts.getParameter(id); p != nullptr && entered)
-                pg800_.setHoverReadout(lbl + ": " + p->getCurrentValueAsText());
+            if (!pg800_.isPeekMode() || !entered) return;
+            if (auto* p = proc_.apvts.getParameter(id))
+                pg800_.setHoverReadout(lbl + ": " + p->getText(p->convertTo0to1(proc_.midiCc().valueFor(id)), 64));
         };
         ownedCheekControls_.add(c);
         cheekControls_.push_back(c);
@@ -1185,7 +1186,8 @@ void OpenJX8PEditor::syncUiFromSnapshot(const JX8PUiSnapshot& snap) {
             const float effVal = proc_.midiCc().valueFor(c->paramId());
             const int cc = proc_.midiCc().assignment(c->paramId());
             const juce::String ccTag = (cc >= 0) ? (" [CC " + juce::String(cc) + "]") : juce::String{};
-            c->setTooltip(p->getName(64) + ": " + p->getText(p->convertTo0to1(effVal), 64) + ccTag
+            const juce::String valTag = pg800_.isPeekMode() ? (": " + p->getText(p->convertTo0to1(effVal), 64)) : juce::String{};
+            c->setTooltip(p->getName(64) + valTag + ccTag
                           + " — Double-click to reset; right-click or Alt-click for Lock / CC / Value");
         }
     }

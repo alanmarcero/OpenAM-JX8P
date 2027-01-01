@@ -653,27 +653,14 @@ int runComprehensiveTests() {
                           && rec.activeCount == 0 && rec.valuesOutsideGesture == 0,
                       "Every-control-slot MouseEvent sweep passes 1:1 GestureRecorder & non-mutating Alt-click");
 
-                // PEEK non-mutation invariant across all 50 PG-800 controls + 10 Tone Name cells
+                // PEEK mode verification:
+                // 1) When PEEK is OFF, hovering controls does NOT peek values in the readout or tooltips.
+                // 2) Clicking PEEK lights the red slit LED and enables hover value peeking with 0 mutations/gestures.
+                // 3) Controls remain interactive (sliders are NOT blocked) while PEEK is ON.
+                // 4) Clicking PEEK again extinguishes the LED and disables hover value peeking.
                 rec.reset();
-                ed->pg800Panel().setPeekMode(true);
-                std::vector<float> peekBaseline;
-                for (auto* p : proc.getParameters()) peekBaseline.push_back(p->getValue());
-                const auto nameBeforePeek = proc.getUiSnapshot().toneNameChars;
-                for (auto* ctrl : ed->pg800Panel().allParamControls()) {
-                    const auto ctr = ctrl->getLocalBounds().toFloat().getCentre();
-                    ctrl->mouseDown(makeEvent(*ctrl, ctr, juce::ModifierKeys::leftButtonModifier));
-                    ctrl->mouseDrag(makeEvent(*ctrl, { ctr.x, ctr.y - 30.0f }, juce::ModifierKeys::leftButtonModifier));
-                    ctrl->mouseUp(makeEvent(*ctrl, { ctr.x, ctr.y - 30.0f }, juce::ModifierKeys::noModifiers));
-                    ctrl->mouseDoubleClick(makeEvent(*ctrl, ctr, juce::ModifierKeys::leftButtonModifier, 2));
-                }
-                ed->pg800Panel().stepToneNameCell(0, 3);
-                bool peekUnchanged = (proc.getUiSnapshot().toneNameChars == nameBeforePeek);
-                for (size_t pi = 0; pi < peekBaseline.size(); ++pi) {
-                    if (std::abs(proc.getParameters()[int(pi)]->getValue() - peekBaseline[pi]) > 1e-5f)
-                        peekUnchanged = false;
-                }
-                const bool peekReadoutOk = ed->pg800Panel().hoverReadoutText().startsWith("[PEEK]");
-                // Verify PEEK slit LED renders bright red when ON and returns to dark unlit when toggled OFF via click.
+                ed->pg800Panel().setPeekMode(false);
+                ed->pg800Panel().setHoverReadout("PG-800 READY");
                 const auto pb = ed->pg800Panel().peekButtonBounds();
                 const int ledX = pb.getCentreX();
                 const int ledY = pb.getY() - 7;
@@ -685,29 +672,109 @@ int runComprehensiveTests() {
                     }
                     return img.getPixelAt(ledX, ledY);
                 };
-                const auto ledOnCol = samplePeekLed();
                 juce::TextButton* peekBtn = nullptr;
-                for (int ci = 0; ci < ed->pg800Panel().getNumChildComponents(); ++ci) {
-                    if (auto* b = dynamic_cast<juce::TextButton*>(ed->pg800Panel().getChildComponent(ci));
+                int childIdx = 0;
+                while (childIdx < ed->pg800Panel().getNumChildComponents()) {
+                    if (auto* b = dynamic_cast<juce::TextButton*>(ed->pg800Panel().getChildComponent(childIdx));
                         b != nullptr && b->getButtonText() == "PEEK") {
                         peekBtn = b;
                         break;
                     }
+                    ++childIdx;
                 }
-                if (peekBtn != nullptr) {
+                auto clickPeekButton = [&]() {
+                    check(peekBtn != nullptr, "PG-800 PEEK button exists");
                     juce::Component& bc = *peekBtn;
                     const auto ctr = peekBtn->getLocalBounds().toFloat().getCentre();
                     bc.mouseDown(makeEvent(*peekBtn, ctr, juce::ModifierKeys::leftButtonModifier));
                     bc.mouseUp(makeEvent(*peekBtn, ctr, juce::ModifierKeys::noModifiers));
+                };
+
+                bool offHoverSilent = !ed->pg800Panel().isPeekMode() && samplePeekLed().getRed() < 100;
+                size_t ctrlIdx = 0;
+                const auto& pgCtrls = ed->pg800Panel().allParamControls();
+                while (ctrlIdx < pgCtrls.size()) {
+                    auto* ctrl = pgCtrls[ctrlIdx];
+                    const auto ctr = ctrl->getLocalBounds().toFloat().getCentre();
+                    ctrl->mouseEnter(makeEvent(*ctrl, ctr, juce::ModifierKeys::noModifiers));
+                    if (ed->pg800Panel().hoverReadoutText() != "PG-800 READY") offHoverSilent = false;
+                    if (ctrl->getTooltip().contains(": ")) offHoverSilent = false;
+                    ctrl->mouseExit(makeEvent(*ctrl, ctr, juce::ModifierKeys::noModifiers));
+                    ++ctrlIdx;
                 }
-                if (peekBtn == nullptr)
-                    ed->pg800Panel().setPeekMode(false);
+
+                clickPeekButton();
+                const auto ledOnCol = samplePeekLed();
+                std::vector<float> peekBaseline;
+                int paramIdx = 0;
+                while (paramIdx < proc.getParameters().size()) {
+                    peekBaseline.push_back(proc.getParameters()[paramIdx]->getValue());
+                    ++paramIdx;
+                }
+                bool onHoverPeeksAll = ed->pg800Panel().isPeekMode() && peekBtn->getToggleState();
+                ctrlIdx = 0;
+                while (ctrlIdx < pgCtrls.size()) {
+                    auto* ctrl = pgCtrls[ctrlIdx];
+                    const auto ctr = ctrl->getLocalBounds().toFloat().getCentre();
+                    ed->pg800Panel().setHoverReadout("PEEK: Hover any control to inspect value");
+                    ctrl->mouseEnter(makeEvent(*ctrl, ctr, juce::ModifierKeys::noModifiers));
+                    const auto peeked = ed->pg800Panel().hoverReadoutText();
+                    if (!peeked.contains(": ") || peeked.startsWith("[PEEK]") || !ctrl->getTooltip().contains(": "))
+                        onHoverPeeksAll = false;
+                    ctrl->mouseExit(makeEvent(*ctrl, ctr, juce::ModifierKeys::noModifiers));
+                    ++ctrlIdx;
+                }
+                bool peekHoverUnchanged = (rec.begins == 0 && rec.ends == 0);
+                size_t pi = 0;
+                while (pi < peekBaseline.size()) {
+                    if (std::abs(proc.getParameters()[int(pi)]->getValue() - peekBaseline[pi]) > 1e-5f)
+                        peekHoverUnchanged = false;
+                    ++pi;
+                }
+
+                // Confirm sliders are NOT blocked while PEEK is ON.
+                jx8p_ui::JX8PControl* dragTarget = nullptr;
+                ctrlIdx = 0;
+                while (ctrlIdx < pgCtrls.size()) {
+                    if (pgCtrls[ctrlIdx]->style() == jx8p_ui::JX8PControl::Style::Slider) {
+                        dragTarget = pgCtrls[ctrlIdx];
+                        break;
+                    }
+                    ++ctrlIdx;
+                }
+                check(dragTarget != nullptr, "Found PG-800 slider for PEEK drag check");
+                auto* dragParam = proc.apvts.getParameter(dragTarget->paramId());
+                check(dragParam != nullptr, "Found APVTS parameter for PEEK drag check");
+                const float beforeDragNorm = dragTarget->normValue();
+                const float dy = (beforeDragNorm > 0.5f) ? 45.0f : -45.0f;
+                const auto dCtr = dragTarget->getLocalBounds().toFloat().getCentre();
+                rec.reset();
+                dragTarget->mouseDown(makeEvent(*dragTarget, dCtr, juce::ModifierKeys::leftButtonModifier));
+                dragTarget->mouseDrag(makeEvent(*dragTarget, { dCtr.x, dCtr.y + dy }, juce::ModifierKeys::leftButtonModifier));
+                dragTarget->mouseUp(makeEvent(*dragTarget, { dCtr.x, dCtr.y + dy }, juce::ModifierKeys::noModifiers));
+                pumpBlocksPeak(proc, 2);
+                ed->refreshFromProcessorNow();
+                const bool sliderMovedInPeek = std::abs(dragTarget->normValue() - beforeDragNorm) > 0.05f
+                    && rec.begins == 1 && rec.ends == 1;
+                dragParam->beginChangeGesture();
+                dragParam->setValueNotifyingHost(beforeDragNorm);
+                dragParam->endChangeGesture();
+                pumpBlocksPeak(proc, 2);
+                ed->refreshFromProcessorNow();
+
+                clickPeekButton();
                 const auto ledOffCol = samplePeekLed();
+                auto* firstCtrl = pgCtrls.front();
+                const auto fCtr = firstCtrl->getLocalBounds().toFloat().getCentre();
+                firstCtrl->mouseEnter(makeEvent(*firstCtrl, fCtr, juce::ModifierKeys::noModifiers));
+                const bool offAgainSilent = (ed->pg800Panel().hoverReadoutText() == "PG-800 READY");
+                firstCtrl->mouseExit(makeEvent(*firstCtrl, fCtr, juce::ModifierKeys::noModifiers));
                 const bool peekLedClears = !ed->pg800Panel().isPeekMode()
-                    && (peekBtn == nullptr || !peekBtn->getToggleState())
+                    && !peekBtn->getToggleState()
                     && ledOnCol.getRed() > 200 && ledOffCol.getRed() < 100;
-                check(peekUnchanged && peekReadoutOk && peekLedClears && rec.begins == 0 && rec.ends == 0,
-                      "PG-800 PEEK mode inspects parameters with 0 mutations, 0 gestures, and LED turns off on toggle");
+                check(offHoverSilent && onHoverPeeksAll && peekHoverUnchanged && sliderMovedInPeek
+                          && peekLedClears && offAgainSilent,
+                      "PG-800 PEEK mode gates hover value peeking, keeps sliders interactive, and toggles LED cleanly");
 
                 // Verify AUDITION CHORD toggle syncs back to OFF when PANIC silences the chord.
                 proc.triggerAuditionChord(true);
@@ -1124,15 +1191,25 @@ int runComprehensiveTests() {
                 ed->toggleBrowserOverlay(false);
             }
 
-            // Hovering a left-cheek control shows its name and value in the readout
+            // Hovering a left-cheek control only peeks its name and value in the readout when PEEK is ON
             {
                 auto* vol = ed->leftCheekControls().front();
                 const auto ctr = vol->getLocalBounds().getCentre().toFloat();
+                ed->pg800Panel().setPeekMode(false);
+                ed->pg800Panel().setHoverReadout("PG-800 READY");
                 vol->mouseEnter(makeEvent(*vol, ctr, juce::ModifierKeys::noModifiers));
-                const auto readout = ed->pg800Panel().hoverReadoutText();
+                const auto offReadout = ed->pg800Panel().hoverReadoutText();
                 vol->mouseExit(makeEvent(*vol, ctr, juce::ModifierKeys::noModifiers));
-                std::printf("    (hover VOLUME: readout \"%s\")\n", readout.toRawUTF8());
-                check(readout.startsWith("VOLUME: "), "Hovering a left-cheek control shows its name and value in the readout");
+
+                ed->pg800Panel().setPeekMode(true);
+                vol->mouseEnter(makeEvent(*vol, ctr, juce::ModifierKeys::noModifiers));
+                const auto onReadout = ed->pg800Panel().hoverReadoutText();
+                vol->mouseExit(makeEvent(*vol, ctr, juce::ModifierKeys::noModifiers));
+                ed->pg800Panel().setPeekMode(false);
+                std::printf("    (hover VOLUME: off=\"%s\" peek=\"%s\")\n",
+                            offReadout.toRawUTF8(), onReadout.toRawUTF8());
+                check(offReadout == "PG-800 READY" && onReadout.startsWith("VOLUME: "),
+                      "Hovering a left-cheek control peeks its name and value only when PEEK is ON");
             }
 
             // 61-Key Keybed: vertical velocity, off-keybed glissando release, QWERTY & Scale-Lock

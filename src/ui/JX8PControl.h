@@ -62,7 +62,6 @@ public:
     std::function<void(const juce::String& paramId, float norm01)> onValueChanged;
     std::function<void(const juce::String& paramId, juce::Component& anchor, const juce::MouseEvent& e)> onContextMenu;
     std::function<void(const juce::String& paramId, const juce::String& label, bool entered)> onHoverChanged;
-    std::function<void(const juce::String& paramId)> onPeekInspect;
 
     const juce::String& paramId() const noexcept { return paramId_; }
     const juce::String& label() const noexcept { return label_; }
@@ -70,15 +69,10 @@ public:
     int numSteps() const noexcept { return numSteps_; }
     float normValue() const noexcept { return normVal_; }
     bool isDragging() const noexcept { return dragging_; }
-    bool isPeekMode() const noexcept { return peekMode_; }
 
     void setScrollWheelEnabled(bool enabled) noexcept { scrollEnabled_ = enabled; }
     void setDrawScaleTicks(bool draw) noexcept { drawTicks_ = draw; }
     void setShowBottomLabel(bool show) noexcept { showLabel_ = show; }
-    void setPeekMode(bool peek) {
-        if (peek) cancelActiveGesture();
-        peekMode_ = peek;
-    }
 
     void setNormValueFromHost(float norm01) {
         if (dragging_) return;
@@ -148,10 +142,6 @@ public:
             return;
         }
         if (!e.mods.isLeftButtonDown()) return;
-        if (peekMode_) {
-            if (onPeekInspect) onPeekInspect(paramId_);
-            return;
-        }
 
         dragging_ = true;
         dragLastY_ = e.position.y;
@@ -166,10 +156,6 @@ public:
     }
 
     void mouseDrag(const juce::MouseEvent& e) override {
-        if (peekMode_) {
-            if (onPeekInspect) onPeekInspect(paramId_);
-            return;
-        }
         if (!dragging_) return;
         if (style_ == Style::DetentedSwitch) {
             commitNorm(stepNormForY(e.position.y));
@@ -194,10 +180,6 @@ public:
 
     void mouseDoubleClick(const juce::MouseEvent& e) override {
         if (isMenuTrigger(e)) return;
-        if (peekMode_) {
-            if (onPeekInspect) onPeekInspect(paramId_);
-            return;
-        }
         beginGestureIfNeeded();
         normVal_ = std::clamp(defaultNorm_, 0.0f, 1.0f);
         if (onValueChanged) onValueChanged(paramId_, normVal_);
@@ -207,10 +189,6 @@ public:
 
     void mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override {
         if (!scrollEnabled_ || wheel.deltaY == 0.0f) return;
-        if (peekMode_) {
-            if (onPeekInspect) onPeekInspect(paramId_);
-            return;
-        }
         const float dir = (wheel.deltaY > 0.0f) ? 1.0f : -1.0f;
         float next = normVal_;
         if (style_ == Style::DetentedSwitch) {
@@ -273,7 +251,6 @@ private:
     bool scrollEnabled_ = true;
     bool drawTicks_ = true;
     bool showLabel_ = true;
-    bool peekMode_ = false;
     bool hovered_ = false;
     bool dragging_ = false;
     bool gestureActive_ = false;

@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.1.3
+- Fixed PG-800 `PEEK` mode so parameter values are only peeked on hover when `PEEK` is enabled (instead of always showing on hover with a `[PEEK]` prefix), and kept all sliders, switches, rotary knobs, and Tone Name cells interactive while `PEEK` is on.
+
 ## 2.1.2
 - Added interactive MIDI Learn across all 63 parameters with top-level `MIDI Learn` and `MIDI Unlearn (CC N)` context-menu actions, a floating editor learn/learned banner with Esc/click cancellation, live PG-800 learn readout, DAW transport-stop CC 120-127 learn guarding, priority CC 0-119 routing (including CC 1, CC 7, and CC 64) with immediate DSP and UI sync, and live CC value reflection in the Analog Unison strip and control tooltips.
 
